@@ -111,6 +111,78 @@ public class BatchRemoteCommandTest {
     assertEquals("west", parsed.get("region"));
   }
 
+  @Test
+  void dataPrefix_shouldBeOptionalRepeatableStringArray() throws Exception {
+    var field = BatchRemoteCommand.class.getDeclaredField("dataPrefixes");
+    var option = field.getAnnotation(CommandLine.Option.class);
+    assertEquals(false, option.required());
+    assertEquals(String[].class, field.getType());
+    assertTrue(java.util.Arrays.asList(option.names()).contains("--data-prefix"));
+  }
+
+  @Test
+  void dataPrefix_shouldDefaultToNone() {
+    BatchRemoteCommand cmd = new BatchRemoteCommand();
+    new CommandLine(cmd).parseArgs("Main", "--target=t", "--minio-prefix=runs/abc/");
+    assertEquals(java.util.List.of(), normalizeDataPrefixes(cmd));
+  }
+
+  @Test
+  void dataPrefix_shouldParseRepeatedFlagsInOrderAndNormalize() {
+    BatchRemoteCommand cmd = new BatchRemoteCommand();
+    new CommandLine(cmd).parseArgs("Main", "--target=t", "--minio-prefix=runs/abc/",
+        "--data-prefix=shared/data-v3", "--data-prefix=shared/climate/");
+    assertEquals(java.util.List.of("shared/data-v3/", "shared/climate/"),
+        normalizeDataPrefixes(cmd));
+  }
+
+  @Test
+  void dataPrefix_shouldRejectPrefixNestedInMinioPrefix() {
+    BatchRemoteCommand cmd = new BatchRemoteCommand();
+    new CommandLine(cmd).parseArgs("Main", "--target=t", "--minio-prefix=sweeps/s1/jobs/abc/",
+        "--data-prefix=sweeps/s1/");
+    Exception ex = assertThrowsFrom(cmd, "normalizeDataPrefixes");
+    assertTrue(ex.getMessage().contains("nested"), ex.getMessage());
+  }
+
+  @Test
+  void dataPrefix_shouldRejectSameAsMinioPrefix() {
+    BatchRemoteCommand cmd = new BatchRemoteCommand();
+    new CommandLine(cmd).parseArgs("Main", "--target=t", "--minio-prefix=runs/abc",
+        "--data-prefix=runs/abc/");
+    Exception ex = assertThrowsFrom(cmd, "normalizeDataPrefixes");
+    assertTrue(ex.getMessage().contains("more than once"), ex.getMessage());
+  }
+
+  @Test
+  void dataPrefix_shouldRejectLineBreak() {
+    BatchRemoteCommand cmd = new BatchRemoteCommand();
+    new CommandLine(cmd).parseArgs("Main", "--target=t", "--minio-prefix=runs/abc/",
+        "--data-prefix=shared/\nother/");
+    Exception ex = assertThrowsFrom(cmd, "normalizeDataPrefixes");
+    assertTrue(ex.getMessage().contains("line break"), ex.getMessage());
+  }
+
+  @Test
+  void dataPrefix_shouldFailDispatchWithoutLoadingTarget() {
+    // Validation runs before the target profile is loaded, so a bad prefix exits with the
+    // dispatch error code rather than a profile-not-found error.
+    int code = new CommandLine(new BatchRemoteCommand()).execute("Main",
+        "--target=does-not-exist", "--minio-prefix=runs/abc/", "--data-prefix=runs/abc/");
+    assertEquals(101, code);
+  }
+
+  @SuppressWarnings("unchecked")
+  private static java.util.List<String> normalizeDataPrefixes(BatchRemoteCommand cmd) {
+    try {
+      var method = BatchRemoteCommand.class.getDeclaredMethod("normalizeDataPrefixes");
+      method.setAccessible(true);
+      return (java.util.List<String>) method.invoke(cmd);
+    } catch (Exception e) {
+      throw new AssertionError("Reflection failure: " + e);
+    }
+  }
+
   private static void setCustomTags(BatchRemoteCommand cmd, String[] tags) throws Exception {
     java.lang.reflect.Field f = BatchRemoteCommand.class.getDeclaredField("customTags");
     f.setAccessible(true);
@@ -118,8 +190,17 @@ public class BatchRemoteCommandTest {
   }
 
   private static Exception assertThrows(String description, BatchRemoteCommand cmd) {
+    return assertThrowsFrom(cmd, "parseCustomTags", description);
+  }
+
+  private static Exception assertThrowsFrom(BatchRemoteCommand cmd, String methodName) {
+    return assertThrowsFrom(cmd, methodName, methodName);
+  }
+
+  private static Exception assertThrowsFrom(BatchRemoteCommand cmd, String methodName,
+      String description) {
     try {
-      var method = BatchRemoteCommand.class.getDeclaredMethod("parseCustomTags");
+      var method = BatchRemoteCommand.class.getDeclaredMethod(methodName);
       method.setAccessible(true);
       method.invoke(cmd);
     } catch (java.lang.reflect.InvocationTargetException ite) {

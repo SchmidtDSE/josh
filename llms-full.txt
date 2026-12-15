@@ -410,12 +410,13 @@ java -jar joshsim-fat.jar batchRemote <SimulationName> --target <name> --minio-p
 
 **Options:**
 - `--custom-tag <name=value>`: Custom template parameters (format: `name=value`); can be specified multiple times; resolvable as `{name}` in exportFiles paths
+- `--data-prefix <prefix>`: Shared MinIO prefix holding data the run reads (e.g., `shared/data-v3/`); can be specified multiple times. Each prefix is staged into the same work directory as `--minio-prefix`, at paths relative to that prefix, so large `.jshd`/`.jshdz` files can live once in a shared prefix while the run prefix holds only `.josh`/`.jshc` files. A file present under more than one staged prefix fails the job; prefixes may not repeat or nest
 - `--minio-prefix <prefix>`: MinIO object prefix where inputs live (e.g., `batch-jobs/my-run/inputs/`) (required)
 - `--no-wait`: Dispatch and exit without polling for completion; returns job ID as JSON
 - `--poll-interval <seconds>`: Seconds between status polls (default: 5)
 - `--replicate-start <index>`: Starting replicate index (default: 0); combined with `--replicates` selects range `[start, start+count)`
 - `--replicates <N>`: Number of replicates to execute (default: 1)
-- `--require-prestaged`: Fail fast unless `.josh-staged.json` at `--minio-prefix` reports 'complete'
+- `--require-prestaged`: Fail fast unless `.josh-staged.json` at `--minio-prefix` (and at each `--data-prefix`) reports 'complete'
 - `--target <name>`: Target profile name (loads `~/.josh/targets/<name>.json`) (required)
 - `--timeout <seconds>`: Maximum seconds to wait for completion (default: 3600)
 
@@ -429,6 +430,10 @@ java -jar joshsim-fat.jar batchRemote Main --target=nautilus \
 # Dispatch and return immediately (no polling)
 java -jar joshsim-fat.jar batchRemote Main --target=nautilus \
     --minio-prefix=batch-jobs/my-run/inputs/ --no-wait
+
+# Read large preprocessed data from a shared prefix instead of copying it into every run
+java -jar joshsim-fat.jar batchRemote Main --target=nautilus \
+    --minio-prefix=batch-jobs/my-run/inputs/ --data-prefix=shared/data-v3/ --replicates=50
 ```
 
 #### `preprocessBatch` - Remote Data Preprocessing
@@ -497,13 +502,17 @@ java -jar joshsim-fat.jar stageFromMinio --prefix <prefix> --output-dir <path> [
 ```
 
 **Options:**
-- `--prefix <prefix>`: MinIO object prefix to download from (e.g., `batch-jobs/abc/inputs/`) (required)
+- `--prefix <prefix>`: MinIO object prefix to download from (e.g., `batch-jobs/abc/inputs/`) (required); can be specified multiple times to merge several prefixes into the output directory, each at paths relative to its own prefix. A file present under more than one prefix is an error
 - `--output-dir <path>`: Local directory to download files into (required)
 
 **Examples:**
 ```bash
 # Download staged inputs from MinIO
 java -jar joshsim-fat.jar stageFromMinio --prefix=batch-jobs/abc/inputs/ --output-dir=./work/
+
+# Merge a shared data prefix with a run prefix (what batch workers do for --data-prefix)
+java -jar joshsim-fat.jar stageFromMinio --prefix=shared/data-v3/ \
+    --prefix=batch-jobs/abc/inputs/ --output-dir=./work/
 ```
 
 #### `pollBatch` - Batch Job Status Polling
