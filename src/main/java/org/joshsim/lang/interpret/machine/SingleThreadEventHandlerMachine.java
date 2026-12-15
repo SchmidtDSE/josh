@@ -8,6 +8,8 @@ package org.joshsim.lang.interpret.machine;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -20,6 +22,7 @@ import org.joshsim.engine.entity.base.MutableEntity;
 import org.joshsim.engine.entity.prototype.EmbeddedParentEntityPrototype;
 import org.joshsim.engine.entity.prototype.EntityPrototype;
 import org.joshsim.engine.entity.type.EntityType;
+import org.joshsim.engine.func.DistributionScope;
 import org.joshsim.engine.func.EntityScope;
 import org.joshsim.engine.func.LocalScope;
 import org.joshsim.engine.func.Scope;
@@ -39,6 +42,7 @@ import org.joshsim.lang.interpret.mapping.MapBounds;
 import org.joshsim.lang.interpret.mapping.MapStrategy;
 import org.joshsim.lang.interpret.mapping.MappingBuilder;
 import org.joshsim.lang.io.CombinedDebugOutputFacade;
+import org.joshsim.util.PrecisionUtil;
 import org.joshsim.util.SharedRandom;
 
 
@@ -522,6 +526,11 @@ public class SingleThreadEventHandlerMachine implements EventHandlerMachine {
 
   @Override
   public EventHandlerMachine createEntity(String entityType) {
+    return createEntity(entityType, "init");
+  }
+
+  @Override
+  public EventHandlerMachine createEntity(String entityType, String initEventName) {
     EntityPrototype prototype = bridge.getPrototype(entityType);
     MutableEntity parent = scope.get("current").getAsMutableEntity();
     EntityPrototype innerDecorated = new EmbeddedParentEntityPrototype(
@@ -535,7 +544,22 @@ public class SingleThreadEventHandlerMachine implements EventHandlerMachine {
     );
 
     EngineValue countValue = convert(pop(), COUNT_UNITS);
-    long count = countValue.getAsInt();
+
+    double countAsDouble = countValue.getAsDouble();
+    double roundedCount = Math.round(countAsDouble);
+    if (!PrecisionUtil.areEqual(countAsDouble, roundedCount)) {
+      throw new IllegalArgumentException(
+          String.format(
+              "Cannot create a fractional number of %s entities. Received count value: %s. "
+              + "The count value must be a concrete whole number: use round(), floor(), or "
+              + "ceil() to convert it first.",
+              entityType,
+              countValue.getAsString()
+          )
+      );
+    }
+
+    long count = (long) roundedCount;
 
     if (count < 0) {
       throw new IllegalArgumentException(
@@ -548,18 +572,19 @@ public class SingleThreadEventHandlerMachine implements EventHandlerMachine {
     }
 
     String substep = parent.getSubstep().orElseThrow();
+    List<String> substepOrder = bridge.getSubstepOrder();
 
     EngineValue result;
     if (count == 1) {
       MutableEntity newEntity = decoratedPrototype.build();
-      EntityFastForwarder.fastForward(newEntity, substep);
+      EntityFastForwarder.fastForward(newEntity, substep, initEventName, substepOrder);
       result = valueFactory.build(newEntity);
     } else {
       // Pre-size ArrayList with known count to avoid growth overhead
       List<EngineValue> values = new ArrayList<>((int) count);
       for (int i = 0; i < count; i++) {
         MutableEntity newEntity = decoratedPrototype.build();
-        EntityFastForwarder.fastForward(newEntity, substep);
+        EntityFastForwarder.fastForward(newEntity, substep, initEventName, substepOrder);
         values.add(valueFactory.build(newEntity));
       }
       result = valueFactory.buildRealizedDistribution(values, Units.of(entityType));
@@ -608,7 +633,10 @@ public class SingleThreadEventHandlerMachine implements EventHandlerMachine {
         resolved.add(valueFactory.build(patch));
       }
     } else {
-      // Return attributes from the patches with improved error message
+      // Return attributes from the patches with improved error message. Each patch's attribute
+      // value may itself be a collection (e.g. a patch's "Tree" attribute holding many trees), so
+      // flatten each patch's contents into the result rather than nesting one sub-collection per
+      // patch, which would break downstream slicing/aggregation over the combined result.
       for (Entity patch : patches) {
         EntityScope patchScope = new EntityScope(patch);
         EngineValue value = resolver.get(patchScope).orElseThrow(
@@ -616,13 +644,20 @@ public class SingleThreadEventHandlerMachine implements EventHandlerMachine {
                 String.format(
                     "Cannot resolve '%s' in spatial query. The attribute may not be available "
                     + "in the 'prior' context at this substep. Check that the attribute is "
-                    + "set in a substep that runs before the current one (e.g., 'init', 'start', "
-                    + "or 'step' run before 'end').",
+                    + "set in a substep that runs earlier in this simulation's step sequence.",
                     resolver
                 )
             )
         );
-        resolved.add(value);
+
+        int valueSize = value.getSize().orElse(1);
+        if (valueSize == 0) {
+          continue;
+        }
+
+        for (EngineValue element : value.getAsDistribution().getContents(valueSize, false)) {
+          resolved.add(element);
+        }
       }
     }
 
@@ -637,7 +672,26 @@ public class SingleThreadEventHandlerMachine implements EventHandlerMachine {
 
   @Override
   public EventHandlerMachine pushAttribute(ValueResolver resolver) {
-    Entity entity = pop().getAsEntity();
+    EngineValue popped = pop();
+    Optional<Integer> size = popped.getSize();
+
+    if (size.isPresent() && size.get() == 0) {
+      memory.push(new RealizedDistribution(popped.getCaster(), new ArrayList<>(), EMPTY_UNITS));
+      return this;
+    }
+
+    if (size.isPresent() && size.get() > 1) {
+      Scope distributionScope = new DistributionScope(valueFactory, popped.getAsDistribution());
+      Optional<EngineValue> distributionValue = resolver.get(distributionScope);
+      if (distributionValue.isPresent()) {
+        memory.push(distributionValue.get());
+        return this;
+      }
+      throw new IllegalStateException("Unable to get attribute " + resolver.getPath()
+          + " from a distribution of " + size.get() + " entities");
+    }
+
+    Entity entity = popped.getAsEntity();
     Scope scope = new EntityScope(entity);
 
     // Try normal resolution first
@@ -664,7 +718,8 @@ public class SingleThreadEventHandlerMachine implements EventHandlerMachine {
    * Get a built-in meta attribute value if the name matches a built-in.
    *
    * <p>Built-in meta attributes are available without user definition per the language spec:
-   * meta.stepCount (0-based step counter), meta.year/meta.step (current step value).</p>
+   * meta.stepCount (0-based step counter), meta.year (the raw simulation timestep), and
+   * meta.time (ISO calendar coordinate in ISO-mode simulations).</p>
    *
    * @param name the attribute name to check.
    * @return Optional containing the value if it's a built-in, empty otherwise.
@@ -672,11 +727,17 @@ public class SingleThreadEventHandlerMachine implements EventHandlerMachine {
   private Optional<EngineValue> getBuiltinMetaAttribute(String name) {
     return switch (name) {
       case "stepCount" -> Optional.of(
-          valueFactory.build(bridge.getAbsoluteTimestep(), COUNT_UNITS)
+          // Anchored so 0 is the first step at steps.low; negative if the model widened steps.low
+          // itself (e.g. for its own spin-up convention).
+          valueFactory.build(
+              bridge.getCurrentTimestep() - bridge.getStartTimestep(), COUNT_UNITS)
       );
-      case "year" -> Optional.of(
-          valueFactory.build(bridge.getCurrentTimestep(), Units.of("years"))
-      );
+      case "year" -> {
+        bridge.warnRawMetaYear(bridge.getCurrentTimestep());
+        yield Optional.of(valueFactory.build(bridge.getCurrentTimestep(), Units.of("years")));
+      }
+      case "time" -> bridge.getCurrentIsoTime().map(
+          value -> valueFactory.build(value.toString(), Units.of("string")));
       default -> Optional.empty();
     };
   }
@@ -755,6 +816,25 @@ public class SingleThreadEventHandlerMachine implements EventHandlerMachine {
 
     EngineValue decoratedResult = valueFactory.buildForNumber(doubleResult, min.getUnits());
     memory.push(decoratedResult);
+
+    return this;
+  }
+
+  @Override
+  public EventHandlerMachine randUniformDiscrete() {
+    startConversionGroup();
+    EngineValue max = pop();
+    EngineValue min = pop();
+    endConversionGroup();
+
+    // `discrete uniform` draws an actual integer uniformly over the inclusive range [low, high]
+    // (no coercion), reusing the uniform distribution. This is opt-in, so a plain `uniform`
+    // remains continuous and the random sequence of existing seeded models is unchanged.
+    long low = min.getAsInt();
+    long high = max.getAsInt();
+    long span = high - low + 1;
+    long drawn = span <= 1 ? low : low + SharedRandom.nextInt((int) span);
+    memory.push(valueFactory.build(drawn, min.getUnits()));
 
     return this;
   }
@@ -1016,8 +1096,57 @@ public class SingleThreadEventHandlerMachine implements EventHandlerMachine {
   }
 
   @Override
-  public void pushExternal(String name, long step) {
+  public void pushExternalAtStep(String name) {
+    long step = pop().getAsInt();
     push(bridge.getExternal(scope.get("here").getAsEntity().getKey().orElseThrow(), name, step));
+  }
+
+  @Override
+  public void pushExternalAtImplicitStep(String name, String expression) {
+    bridge.warnImplicitExternalIndex(name, expression);
+    pushExternalAtStep(name);
+  }
+
+  @Override
+  public void pushExternalAtCoordinate(String name, String unit) {
+    EngineValue coordinate = pop();
+    EngineValue typedCoordinate = bridge.convert(coordinate, Units.of(unit));
+    push(bridge.getExternalAtCoordinate(
+        scope.get("here").getAsEntity().getKey().orElseThrow(), name, typedCoordinate));
+  }
+
+  @Override
+  public void pushExternalAtIsoTime(String name) {
+    String isoDate = pop().getAsString();
+    LocalDate parsedDate;
+    try {
+      parsedDate = LocalDate.parse(isoDate);
+    } catch (DateTimeParseException exception) {
+      throw new IllegalArgumentException("Invalid ISO date for external " + name + ": " + isoDate,
+          exception);
+    }
+    push(bridge.getExternalAtIsoTime(
+        scope.get("here").getAsEntity().getKey().orElseThrow(), name, parsedDate));
+  }
+
+  @Override
+  public void pushExternalFirstCoordinate(String name, String unit) {
+    push(bridge.getExternalFirstCoordinate(name, unit));
+  }
+
+  @Override
+  public void pushExternalLastCoordinate(String name, String unit) {
+    push(bridge.getExternalLastCoordinate(name, unit));
+  }
+
+  @Override
+  public void pushExternalTimeLength(String name) {
+    push(bridge.getExternalTimeLength(name));
+  }
+
+  @Override
+  public void pushExternalTimeUnit(String name) {
+    push(bridge.getExternalTimeUnit(name));
   }
 
   @Override

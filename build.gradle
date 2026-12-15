@@ -6,7 +6,7 @@ plugins {
   id "application" // for creating executable JARs
   id "checkstyle" // for code style checking
   id "antlr" // for ANTLR grammar
-  id "org.teavm" version "0.11.0" // TeaVM for WASM compilation
+  id "org.teavm" version "0.15.0" // TeaVM for WASM compilation
   id "com.diffplug.spotless" version "7.0.2" // Autoformatting
 }
 
@@ -67,8 +67,8 @@ dependencies {
   implementation("org.locationtech.jts:jts-core:1.20.0")
 
   // Interaction with browser
-  implementation("org.teavm:teavm-core:0.11.0")
-  implementation("org.teavm:teavm-jso:0.11.0")
+  implementation("org.teavm:teavm-core:0.15.0")
+  implementation("org.teavm:teavm-jso:0.15.0")
 
   // Testing dependencies
   testImplementation(platform("org.junit:junit-bom:5.12.1"))
@@ -160,6 +160,9 @@ task fatJar(type: Jar) {
   }
   archiveBaseName = "joshsim"
   archiveClassifier = "fat"
+
+  // Dependencies (e.g. fabric8 kubernetes-client) exceed the 65535-entry zip limit
+  zip64 = true
 
   // Include all dependencies
   from { 
@@ -472,6 +475,30 @@ task conformanceTest(type: Test) {
     }
 
     // Generate XML reports for analysis
+    reports {
+        junitXml.required = true
+        html.required = true
+    }
+}
+
+// Task to run only critical-priority conformance tests (used to gate CI merges)
+task conformanceTestCritical(type: Test) {
+    description = 'Runs critical-priority conformance tests only'
+    group = 'verification'
+    dependsOn preprocessTestData  // Ensure test data is preprocessed before running
+
+    useJUnitPlatform {
+        includeTags 'critical'
+    }
+
+    include 'org/joshsim/conformance/**'
+
+    testLogging {
+        events "passed", "skipped", "failed"
+        showStandardStreams = false
+        exceptionFormat = "full"
+    }
+
     reports {
         junitXml.required = true
         html.required = true

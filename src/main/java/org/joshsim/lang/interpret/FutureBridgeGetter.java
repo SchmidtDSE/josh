@@ -7,6 +7,7 @@
 
 package org.joshsim.lang.interpret;
 
+import java.util.List;
 import java.util.Optional;
 import org.joshsim.engine.config.JshcConfigGetter;
 import org.joshsim.engine.entity.base.MutableEntity;
@@ -16,6 +17,7 @@ import org.joshsim.engine.value.converter.Converter;
 import org.joshsim.engine.value.engine.ValueSupportFactory;
 import org.joshsim.lang.bridge.EngineBridge;
 import org.joshsim.lang.bridge.EngineBridgeSimulationStore;
+import org.joshsim.lang.bridge.ExternalResourceGetter;
 import org.joshsim.lang.bridge.MinimalEngineBridge;
 import org.joshsim.lang.io.CombinedDebugOutputFacade;
 import org.joshsim.lang.io.InputOutputLayer;
@@ -37,6 +39,8 @@ public class FutureBridgeGetter implements BridgeGetter {
   private Optional<EngineGeometryFactory> geometryFactory;
   private Optional<InputOutputLayer> inputOutputLayer;
   private Optional<CombinedDebugOutputFacade> debugOutputFacade;
+  private Optional<KnownEventSet> knownEventSet;
+  private Optional<ExternalResourceGetter> externalResourceGetter;
 
   /**
    * Creates a new future bridge getter with no initial configuration.
@@ -51,6 +55,8 @@ public class FutureBridgeGetter implements BridgeGetter {
     this.geometryFactory = Optional.empty();
     this.inputOutputLayer = Optional.empty();
     this.debugOutputFacade = Optional.empty();
+    this.knownEventSet = Optional.empty();
+    this.externalResourceGetter = Optional.empty();
   }
 
   /**
@@ -121,6 +127,18 @@ public class FutureBridgeGetter implements BridgeGetter {
   }
 
   /**
+   * Set the known event set to use when getting the bridge.
+   *
+   * @param newKnownEventSet The known event set to use when getting the bridge.
+   */
+  public void setKnownEventSet(KnownEventSet newKnownEventSet) {
+    if (knownEventSet.isPresent()) {
+      throw new IllegalStateException("Known event set already set.");
+    }
+    knownEventSet = Optional.of(newKnownEventSet);
+  }
+
+  /**
    * Sets the bridge to use instead of building one.
    *
    * <p>This allows injecting the main simulation bridge so that external data
@@ -130,6 +148,14 @@ public class FutureBridgeGetter implements BridgeGetter {
    */
   public void setBridge(EngineBridge bridge) {
     builtBridge = Optional.of(bridge);
+  }
+
+  @Override
+  public void setExternalResourceGetter(ExternalResourceGetter newExternalResourceGetter) {
+    if (builtBridge.isPresent()) {
+      throw new IllegalStateException("Bridge already built.");
+    }
+    externalResourceGetter = Optional.of(newExternalResourceGetter);
   }
 
   @Override
@@ -177,8 +203,10 @@ public class FutureBridgeGetter implements BridgeGetter {
         simulation,
         converter,
         prototypeStore,
-        new JshdExternalGetter(inputOutputLayerRealized.getInputStrategy(), valueFactory),
-        new JshcConfigGetter(inputOutputLayerRealized.getInputStrategy(), valueFactory)
+        externalResourceGetter.orElseGet(() -> new JshdExternalGetter(
+            inputOutputLayerRealized.getInputStrategy(), valueFactory)),
+        new JshcConfigGetter(inputOutputLayerRealized.getInputStrategy(), valueFactory),
+        knownEventSet.map(KnownEventSet::getSubstepOrder).orElse(List.of("start", "step", "end"))
     );
 
     builtBridge = Optional.of(newBridge);

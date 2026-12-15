@@ -303,6 +303,21 @@ public interface EventHandlerMachine {
   EventHandlerMachine createEntity(String entityType);
 
   /**
+   * Make one or more entities, dispatching a specific init event at birth.
+   *
+   * <p>Behaves like {@link #createEntity(String)} but runs {@code initEventName} at the init stage
+   * of the new entity's fast-forward instead of the base {@code init}. This is how
+   * {@code create ... through "<origin>"} dispatches per-origin init: the origin is desugared at
+   * compile time to a variant init event (see {@code KnownEventSet}). The one-argument overload
+   * passes {@code "init"}.</p>
+   *
+   * @param entityType The name of the entity type corresponding to the prototype to use.
+   * @param initEventName The init event to run at creation ({@code "init"} or an origin variant).
+   * @return Reference to this machine for chaining.
+   */
+  EventHandlerMachine createEntity(String entityType, String initEventName);
+
+  /**
    * Execute a spatial query and push the result to the top of the stack.
    *
    * <p>Execute a spatial query and push the result as an EngineValue to the top of the stack. This
@@ -336,6 +351,18 @@ public interface EventHandlerMachine {
    * @return Reference to this machine for chaining.
    */
   EventHandlerMachine randUniform();
+
+  /**
+   * Draw a single integer randomly from a discrete uniform distribution.
+   *
+   * <p>Draw a single value uniformly over the inclusive integer range [low, high], pushing the
+   * integer drawn to the top of the stack. Prior to pushing the result, the high end is popped
+   * followed by the low end. Unlike {@link #randUniform()} this yields an actual integer with no
+   * coercion; it backs the {@code discrete uniform} surface form.</p>
+   *
+   * @return Reference to this machine for chaining.
+   */
+  EventHandlerMachine randUniformDiscrete();
 
   /**
    * Draw a single value randomly from a normal distribution.
@@ -563,13 +590,36 @@ public interface EventHandlerMachine {
   long getCurrentTimestep();
 
   /**
-   * Get a value from an external resource at a given time.
+   * Get a value from an external resource at the timestep on top of the stack.
+   *
+   * <p>Pops the step value already pushed by the caller (the current timestep for an unadorned
+   * {@code external X}, or an arbitrary evaluated expression for {@code external X at <expr>}) and
+   * pushes the resolved external value in its place.</p>
    *
    * @param name The name of the external resource.
-   * @param step The timestep (according to the external resource) at which a value should be
-   *     returned.
    */
-  void pushExternal(String name, long step);
+  void pushExternalAtStep(String name);
+
+  /** Resolves an external resource through a legacy implicit raw-index expression. */
+  void pushExternalAtImplicitStep(String name, String expression);
+
+  /** Resolves an external resource at a typed count coordinate on the stack. */
+  void pushExternalAtCoordinate(String name, String unit);
+
+  /** Resolves an external resource at an ISO date string on the stack. */
+  void pushExternalAtIsoTime(String name);
+
+  /** Pushes the first declared external coordinate. */
+  void pushExternalFirstCoordinate(String name, String unit);
+
+  /** Pushes the last declared external coordinate. */
+  void pushExternalLastCoordinate(String name, String unit);
+
+  /** Pushes the number of declared external coordinates. */
+  void pushExternalTimeLength(String name);
+
+  /** Pushes the declared external coordinate-unit label. */
+  void pushExternalTimeUnit(String name);
 
   /**
    * Push a config value onto the stack.

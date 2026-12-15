@@ -14,6 +14,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -21,6 +22,7 @@ import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
 import org.antlr.v4.runtime.tree.ParseTree;
 import org.joshsim.JoshSimCommander;
+import org.joshsim.command.PreprocessOptions;
 import org.joshsim.command.PreprocessUtil;
 import org.joshsim.command.RunUtil;
 import org.joshsim.engine.config.ConfigDiscoverabilityOutputFormatter;
@@ -116,22 +118,7 @@ public class LocalBackend implements Backend {
       Path outputFile,
       Optional<PreprocessOptions> options
   ) {
-    PreprocessUtil.PreprocessOptions utilOptions;
-    if (options.isPresent()) {
-      PreprocessOptions o = options.get();
-      utilOptions = new PreprocessUtil.PreprocessOptions(
-          o.getCrsCode(),
-          o.getHorizCoordName(),
-          o.getVertCoordName(),
-          o.getTimeName(),
-          o.getTimestep(),
-          o.getDefaultValue(),
-          o.isParallel(),
-          o.isAmend()
-      );
-    } else {
-      utilOptions = new PreprocessUtil.PreprocessOptions();
-    }
+    PreprocessOptions utilOptions = options.orElseGet(PreprocessOptions::defaults);
 
     try {
       PreprocessUtil.preprocess(
@@ -158,6 +145,7 @@ public class LocalBackend implements Backend {
       Path script,
       String simulation,
       int replicates,
+      Optional<List<Integer>> replicateIndices,
       boolean serialPatches,
       Optional<Long> seed,
       Map<String, Path> dataFiles
@@ -187,6 +175,7 @@ public class LocalBackend implements Backend {
     //     history) while still letting models that export to MinIO work over MCP.
     RunUtil.RunOptions options = RunUtil.RunOptions.builder(script.toFile(), simulation)
         .replicates(replicates)
+        .replicateIndices(replicateIndices)
         .serialPatches(serialPatches)
         .seed(seed)
         .dataFiles(dataSpec)

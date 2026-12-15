@@ -15,6 +15,8 @@ import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.Period;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -50,6 +52,7 @@ import org.joshsim.lang.io.InputGetterStrategy;
 import org.joshsim.lang.io.JvmInputOutputLayerBuilder;
 import org.joshsim.precompute.BinaryGridSerializationStrategy;
 import org.joshsim.precompute.DataGridLayer;
+import org.joshsim.precompute.DoublePrecomputedGrid;
 import org.joshsim.precompute.ExtentsTransformer;
 import org.joshsim.precompute.GridCombiner;
 import org.joshsim.precompute.GridSerializationStrategy;
@@ -58,6 +61,7 @@ import org.joshsim.precompute.JshdzExternalGetter;
 import org.joshsim.precompute.MultiFormatExternalGetter;
 import org.joshsim.precompute.PatchKeyConverter;
 import org.joshsim.precompute.StreamToPrecomputedGridUtil;
+import org.joshsim.precompute.TimeAxis;
 import org.joshsim.precompute.XzGridSerializationStrategy;
 import org.joshsim.util.OutputOptions;
 import org.opengis.referencing.crs.CoordinateReferenceSystem;
@@ -71,86 +75,6 @@ import org.opengis.referencing.crs.CoordinateReferenceSystem;
  * delegates to {@link #preprocess} and maps exceptions to exit codes.</p>
  */
 public class PreprocessUtil {
-
-  /**
-   * Options for preprocessing that correspond to optional CLI flags.
-   *
-   * <p>Immutable data class holding CRS, coordinate names, timestep filtering,
-   * parallel processing, amend mode, and default value parameters.</p>
-   */
-  public static class PreprocessOptions {
-    private final String crsCode;
-    private final String horizCoordName;
-    private final String vertCoordName;
-    private final String timeName;
-    private final String timestep;
-    private final String defaultValue;
-    private final boolean parallel;
-    private final boolean amend;
-
-    /**
-     * Constructs PreprocessOptions with all parameters.
-     *
-     * @param crsCode Coordinate reference system code (e.g., {@code EPSG:4326}).
-     * @param horizCoordName Name of the horizontal coordinate dimension.
-     * @param vertCoordName Name of the vertical coordinate dimension.
-     * @param timeName Name of the time dimension.
-     * @param timestep Single timestep to process, or empty string for all.
-     * @param defaultValue Default fill value for grid spaces, or null.
-     * @param parallel Whether to enable parallel patch processing.
-     * @param amend Whether to amend an existing output file.
-     */
-    public PreprocessOptions(String crsCode, String horizCoordName, String vertCoordName,
-        String timeName, String timestep, String defaultValue, boolean parallel, boolean amend) {
-      this.crsCode = crsCode;
-      this.horizCoordName = horizCoordName;
-      this.vertCoordName = vertCoordName;
-      this.timeName = timeName;
-      this.timestep = timestep != null ? timestep : "";
-      this.defaultValue = defaultValue;
-      this.parallel = parallel;
-      this.amend = amend;
-    }
-
-    /**
-     * Constructs PreprocessOptions with default values.
-     */
-    public PreprocessOptions() {
-      this("EPSG:4326", "lon", "lat", "calendar_year", "", null, false, false);
-    }
-
-    public String getCrsCode() {
-      return crsCode;
-    }
-
-    public String getHorizCoordName() {
-      return horizCoordName;
-    }
-
-    public String getVertCoordName() {
-      return vertCoordName;
-    }
-
-    public String getTimeName() {
-      return timeName;
-    }
-
-    public String getTimestep() {
-      return timestep;
-    }
-
-    public String getDefaultValue() {
-      return defaultValue;
-    }
-
-    public boolean isParallel() {
-      return parallel;
-    }
-
-    public boolean isAmend() {
-      return amend;
-    }
-  }
 
   private PreprocessUtil() {
     // Static utility class
@@ -208,10 +132,14 @@ public class PreprocessUtil {
         ? Optional.empty()
         : Optional.of(Long.parseLong(options.getTimestep()));
 
+    // Options carry CLI and form strings, where blank means absent. Readers take an absent time
+    // dimension as "this source has no time dimension", which is what --no-time-dim requests.
+    String timeName = options.getTimeName().isBlank() ? null : options.getTimeName();
+
     geoMapperBuilder.addDimensions(
         options.getHorizCoordName(),
         options.getVertCoordName(),
-        options.getTimeName()
+        timeName
     );
     if (forcedTimestep.isPresent()) {
       geoMapperBuilder.forceTimestep(forcedTimestep.get());
@@ -328,6 +256,14 @@ public class PreprocessUtil {
         parsedDefaultValue
     );
 
+    Optional<TimeAxis> declaredTimeAxis = buildTimeAxis(options, startTimestep, endTimestep);
+    if (declaredTimeAxis.isPresent()) {
+      if (!(grid instanceof DoublePrecomputedGrid)) {
+        throw new IllegalStateException("Temporal metadata requires a DoublePrecomputedGrid");
+      }
+      grid = ((DoublePrecomputedGrid) grid).withTimeAxis(declaredTimeAxis.get());
+    }
+
     boolean useCompression = outputFile.getName().endsWith(".jshdz");
 
     // If amending, combine with existing grid
@@ -338,8 +274,15 @@ public class PreprocessUtil {
           : new BinaryGridSerializationStrategy(valueFactory);
       try (FileInputStream inputStream = new FileInputStream(outputFile)) {
         DataGridLayer existingGrid = deserializer.deserialize(inputStream);
+        Optional<TimeAxis> mergedAxis = composeAmendedTimeAxis(existingGrid, grid);
         GridCombiner combiner = new GridCombiner(valueFactory, geometryFactory);
         finalGrid = combiner.combine(existingGrid, grid);
+        if (mergedAxis.isPresent()) {
+          if (!(finalGrid instanceof DoublePrecomputedGrid)) {
+            throw new IllegalStateException("Temporal metadata requires a DoublePrecomputedGrid");
+          }
+          finalGrid = ((DoublePrecomputedGrid) finalGrid).withTimeAxis(mergedAxis.get());
+        }
       } catch (IOException e) {
         throw new IOException("Error reading existing grid file: " + e.getMessage(), e);
       }
@@ -363,6 +306,148 @@ public class PreprocessUtil {
 
   private static boolean unitsSupported(String unitsStr) {
     return unitsStr.equals("m") || unitsStr.equals("meter") || unitsStr.equals("meters");
+  }
+
+  private static Optional<TimeAxis> composeAmendedTimeAxis(
+      DataGridLayer existing, DataGridLayer added) {
+    Optional<TimeAxis> existingAxis = existing instanceof DoublePrecomputedGrid
+        ? ((DoublePrecomputedGrid) existing).getTimeAxis() : Optional.empty();
+    Optional<TimeAxis> addedAxis = added instanceof DoublePrecomputedGrid
+        ? ((DoublePrecomputedGrid) added).getTimeAxis() : Optional.empty();
+    if (existingAxis.isEmpty() && addedAxis.isEmpty()) {
+      return Optional.empty();
+    }
+    if (existingAxis.isEmpty() || addedAxis.isEmpty()) {
+      throw new IllegalArgumentException(
+          "Cannot amend temporal metadata onto a timeless JSHD or combine it with timeless data");
+    }
+    if (existing.getMaxTimestep() >= added.getMinTimestep()) {
+      throw new IllegalArgumentException(
+          "Amended temporal grids must not overlap in timestep slices");
+    }
+    if (existing.getMaxTimestep() + 1 != added.getMinTimestep()) {
+      throw new IllegalArgumentException(
+          "Amended temporal grids must be exactly contiguous in timestep slices");
+    }
+    TimeAxis merged = existingAxis.get().append(addedAxis.get());
+    long mergedSliceCount = Math.max(existing.getMaxTimestep(), added.getMaxTimestep())
+        - Math.min(existing.getMinTimestep(), added.getMinTimestep()) + 1;
+    if (merged.getCount() != mergedSliceCount) {
+      throw new IllegalArgumentException(
+          "Merged time axis count must equal merged grid slice count");
+    }
+    return Optional.of(merged);
+  }
+
+  private static Optional<TimeAxis> buildTimeAxis(
+      PreprocessOptions options, long startTimestep, long endTimestep) {
+    TimeAxisParams declared = options.getTimeAxis();
+    if (!declared.isDeclared()) {
+      return Optional.empty();
+    }
+
+    long outputCount = endTimestep - startTimestep + 1;
+    String type = declared.getType().toUpperCase();
+    if (type.equals("COUNT")) {
+      return Optional.of(buildCountTimeAxis(declared, outputCount));
+    }
+    if (type.equals("ISO")) {
+      return Optional.of(buildIsoTimeAxis(declared, outputCount));
+    }
+    throw new IllegalArgumentException("Unsupported --time-type: " + declared.getType());
+  }
+
+  private static TimeAxis buildCountTimeAxis(TimeAxisParams declared, long outputCount) {
+    String unit = declared.get(TimeAxisParams.Field.UNIT);
+    requireEmpty(declared.get(TimeAxisParams.Field.INTERVAL),
+        "--time-interval is only valid for ISO time metadata");
+    String instant = declared.get(TimeAxisParams.Field.INSTANT);
+    if (!instant.isBlank()) {
+      requireEmpty(declared.get(TimeAxisParams.Field.START),
+          "--time-start cannot accompany --time-instant");
+      requireEmpty(declared.get(TimeAxisParams.Field.COUNT),
+          "--time-count cannot accompany --time-instant");
+      requirePresent(unit, "--time-unit is required with --time-instant");
+      if (outputCount != 1) {
+        throw new IllegalArgumentException(
+            "A count time instant requires exactly one output slice");
+      }
+      return TimeAxis.countInstant("time", unit, new BigDecimal(instant));
+    }
+    String start = declared.get(TimeAxisParams.Field.START);
+    requirePresent(start, "--time-start is required for count time metadata");
+    requirePresent(unit, "--time-unit is required for count time metadata");
+    long declaredCount = requireMatchingCount(declared, outputCount,
+        "--time-count is required for count time metadata");
+    String incrementStr = declared.get(TimeAxisParams.Field.INCREMENT);
+    BigDecimal increment = incrementStr.isBlank()
+        ? BigDecimal.ONE : new BigDecimal(incrementStr);
+    return TimeAxis.countRange("time", unit, new BigDecimal(start), increment, declaredCount);
+  }
+
+  private static TimeAxis buildIsoTimeAxis(TimeAxisParams declared, long outputCount) {
+    if (!declared.get(TimeAxisParams.Field.UNIT).isBlank()
+        || !declared.get(TimeAxisParams.Field.INCREMENT).isBlank()) {
+      throw new IllegalArgumentException(
+          "ISO time metadata uses --time-interval rather than --time-unit or --time-increment");
+    }
+    String instant = declared.get(TimeAxisParams.Field.INSTANT);
+    if (!instant.isBlank()) {
+      requireEmpty(declared.get(TimeAxisParams.Field.START),
+          "--time-start cannot accompany --time-instant");
+      requireEmpty(declared.get(TimeAxisParams.Field.COUNT),
+          "--time-count cannot accompany --time-instant");
+      if (outputCount != 1) {
+        throw new IllegalArgumentException("An ISO time instant requires exactly one output slice");
+      }
+      return TimeAxis.isoInstant("time", LocalDate.parse(instant));
+    }
+    String start = declared.get(TimeAxisParams.Field.START);
+    String interval = declared.get(TimeAxisParams.Field.INTERVAL);
+    requirePresent(start, "--time-start is required for ISO time metadata");
+    requirePresent(interval, "--time-interval is required for ISO time metadata");
+    long declaredCount = requireMatchingCount(declared, outputCount,
+        "--time-count is required for ISO time metadata");
+    return TimeAxis.isoRange("time", LocalDate.parse(start), Period.parse(interval), declaredCount);
+  }
+
+  /**
+   * Parses {@code --time-count} and checks it against the number of slices being written.
+   *
+   * <p>The count is declared rather than inferred so that a mismatch between the source's time
+   * length and the simulation's step range surfaces as an error instead of a silently misaligned
+   * axis. Note that dispatching one timestep at a time - the {@code --timestep} path used by batch
+   * fan-out - always writes a single slice, so those jobs must declare an instant rather than a
+   * range.</p>
+   *
+   * @param declared The declared time axis params.
+   * @param outputCount The number of timestep slices being written.
+   * @param missingMessage Message to raise when no count was declared.
+   * @return The declared count.
+   * @throws IllegalArgumentException If the count is absent or does not match {@code outputCount}.
+   */
+  private static long requireMatchingCount(
+      TimeAxisParams declared, long outputCount, String missingMessage) {
+    String countStr = declared.get(TimeAxisParams.Field.COUNT);
+    requirePresent(countStr, missingMessage);
+    long declaredCount = Long.parseLong(countStr);
+    if (declaredCount != outputCount) {
+      throw new IllegalArgumentException("--time-count must equal the number of output slices ("
+          + outputCount + ")");
+    }
+    return declaredCount;
+  }
+
+  private static void requirePresent(String value, String message) {
+    if (value.isBlank()) {
+      throw new IllegalArgumentException(message);
+    }
+  }
+
+  private static void requireEmpty(String value, String message) {
+    if (!value.isBlank()) {
+      throw new IllegalArgumentException(message);
+    }
   }
 
   /**

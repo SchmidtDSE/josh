@@ -117,6 +117,13 @@ java -jar joshsim-fat.jar preprocess <script.josh> <SimulationName> <dataFile> <
 - `--parallel`: Enable parallel patch processing
 - `--serial-patches`: Run patches serially
 - `--time-dim <name>`: Time dimension name
+- `--time-type <count|ISO>`: Persist a declared count or ISO temporal axis in the output JSHD
+- `--time-start <value>`: First count coordinate or first ISO date
+- `--time-unit <unit>`: Unit for a count axis (required for count ranges and instants)
+- `--time-count <N>`: Number of declared coordinates; must match output slices
+- `--time-increment <value>`: Count-axis increment (default `1`)
+- `--time-interval <period>`: ISO-8601 date period for an ISO range (for example `P1Y` or `P1M`)
+- `--time-instant <value>`: Declare a single count coordinate or ISO date; requires exactly one output slice
 - `--timestep <value>`: Process single timestep
 - `--use-float-64`: Use double precision instead of BigDecimal
 - `--x-coord <name>`: X coordinate dimension name
@@ -135,6 +142,18 @@ java -jar joshsim-fat.jar preprocess simulation.josh Main precip.nc rainfall mm 
 
 # Parallel preprocessing for faster execution on multi-core machines
 java -jar joshsim-fat.jar preprocess simulation.josh Main precip.nc rainfall mm precip.jshd --parallel
+
+# Persist yearly count coordinates for a prepared annual source
+java -jar joshsim-fat.jar preprocess simulation.josh Main temperature.nc temp K temperature.jshd \
+  --time-type count --time-start 2015 --time-unit year --time-count 86
+
+# Persist monthly ISO coordinates for a prepared monthly source
+java -jar joshsim-fat.jar preprocess simulation.josh Main rainfall.nc rain mm rainfall.jshd \
+  --time-type ISO --time-start 2026-01-01 --time-interval P1M --time-count 900
+
+# Declare a dated static event or snapshot
+java -jar joshsim-fat.jar preprocess simulation.josh Main fire.tiff rbr rbr fire.jshd \
+  --time-type ISO --time-instant 2020-09-01
 ```
 
 ### `validate` - Syntax Validation
@@ -199,7 +218,54 @@ java -jar joshsim-fat.jar inspect-exports <script.josh> <SimulationName> [OPTION
 - `<SimulationName>`: Name of simulation to extract paths from
 
 **Options:**
-- `--json`: Output in JSON format (default: true), otherwise plain text
+- `--json`: Output in JSON format; this is the default and the flag is accepted for explicitness
+- `--no-json`, `--plain`: Output plain text instead of JSON
+
+### `inspect-imports` - Import Path Discovery
+Parses a Josh script and lists every `import "path"` reachable from it (including nested imports), without running the simulation. Useful for build systems, CI/CD pipelines, and tooling (such as joshpy) that needs to know which files make up a model.
+
+```bash
+java -jar joshsim-fat.jar inspect-imports <script.josh> [OPTIONS]
+```
+
+**Parameters:**
+- `<script.josh>`: Path to Josh script file to inspect
+
+**Options:**
+- `--import-base <path>`: Resolution root for the entry file's relative imports (default: the entry file's own directory)
+- `--json`: Output in JSON format; this is the default and the flag is accepted for explicitness
+- `--no-json`, `--plain`: Output plain text instead of JSON
+
+### `inspect-externals` - External Data Discovery
+Parses a Josh script and lists every external data resource it reads, without running the simulation. Useful for build systems and tooling that need to know which preprocessed `.jshd` / `.jshdz` files a model requires before running it.
+
+```bash
+java -jar joshsim-fat.jar inspect-externals <script.josh> [OPTIONS]
+```
+
+Imports are resolved first, so a resource read only by an imported file is still reported. Every read form contributes its name, including the temporal metadata queries — `external precipitation`, `external precipitation at year forcingYear`, and `first year of external precipitation` all report `precipitation`. Names are reported as written in the script, without a file extension; the data file is that name plus `.jshd` or `.jshdz`.
+
+A `start external ...` stanza only declares a source and is not itself a read, so it is not reported. Because discovery walks the parse tree rather than matching text, commented-out reads are correctly ignored.
+
+**Parameters:**
+- `<script.josh>`: Path to Josh script file to inspect
+
+**Options:**
+- `--import-base <path>`: Resolution root for the entry file's relative imports (default: the entry file's own directory)
+- `--json`: Output in JSON format; this is the default and the flag is accepted for explicitness
+- `--no-json`, `--plain`: Output plain text instead of JSON
+
+**Example:**
+```bash
+$ java -jar joshsim-fat.jar inspect-externals examples/guide/two_trees.josh
+{
+  "entry": "examples/guide/two_trees.josh",
+  "externals": [
+    "precipitationTulare",
+    "temperatureTulare"
+  ]
+}
+```
 
 ### `mcp` - Model Context Protocol (MCP) Server
 Runs Josh as a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio, letting LLM clients (Claude Desktop, opencode, etc.) drive Josh against files on the local disk. This is the recommended way for an AI agent to operate Josh.
@@ -565,6 +631,44 @@ start unit year
 end unit
 ```
 
+### Imports
+
+`import "path"` splices another Josh file's contents in place of the import statement, before
+parsing, so the imported file's stanzas become part of the same program:
+
+```
+import "shared/tree.josh"
+```
+
+- Paths are always relative to the directory of the file that contains the `import` statement
+  (not the working directory or the entry file), joined with `/` and `..`. Absolute paths are
+  rejected, as are paths that escape above their own root.
+- The imported file must parse as a complete, standalone Josh program; its own imports (if any)
+  are resolved first, depth-first, before splicing into the file that imported it.
+- Importing the same file twice (directly or through different chains) is not deduplicated — a
+  resulting duplicate entity name surfaces as an ordinary duplicate-definition error.
+- Works the same way across every execution environment (CLI, WASM/browser, cloud/remote
+  workers); each environment resolves imported file contents through its own file-access
+  mechanism (local filesystem for the CLI, the supplied virtual file set for WASM/remote).
+- Combine with `replace`/`update` entity stanza openers to override or extend an entity declared
+  in an imported file, instead of `start` - 'update' will merge with existing entity definitions, 
+  replacing handlers if they exist already and preserved those not redefined, while `replace` is
+  wholesale replacement:
+
+```
+start patch Default
+
+  ForeverTree.init = create 10 count of ForeverTree
+  
+end patch
+
+update patch Default
+
+  ForeverTree.init = create 20 count of ForeverTree
+
+end patch
+```
+
 ### Spatial / Temporal Configuration
 
 Set on the `simulation` stanza:
@@ -737,7 +841,11 @@ Built-in:
   ```
   create ExampleTree                    # Create single entity
   create 10 count of ExampleTree        # Create multiple entities
+  create 10 count of ExampleTree through "founding"   # Tag the cohort with a creation origin
   ```
+  The optional `through "<origin>"` clause tags the new entities with a creation origin. That origin
+  selects which `start init through "<origin>"` block (see **Creation origin dispatch**) supplies the
+  cohort's init handlers. See that section for the full semantics.
 - **force**: Relabel a value's units without conversion (no math applied). Prefer `as <unit>` (without `force`), which routes through `start unit` conversions and catches mismatches.
   ```
   force prior.temperature as degrees    # Relabel only; the number is unchanged
@@ -849,6 +957,56 @@ start state "dead"
 end state
 ```
 
+### Creation origin dispatch
+
+`create ... through "<origin>"` tags newly created entities with a creation origin, and a
+`start init through "<origin>" ... end init` block supplies the init handlers that run only for that
+cohort. This dispatches birth by *how* an entity was created (founding stock vs. natural recruit vs.
+management outplant) rather than by branching on the clock (`meta.stepCount`).
+
+```
+start patch Default
+  # Two cohorts of the same organism, distinguished by origin:
+  Trees.init = create 10 count of Tree through "founding"
+  Trees.step:if(meta.stepCount == 5 count) =
+    prior.Trees | create 3 count of Tree through "outplant"
+end patch
+
+start organism Tree
+  age.step = prior.age + 1 year
+
+  # Each origin block supplies the FULL birth state for its cohort (pure replace).
+  start init through "founding"
+    caged = false
+    age = 40 years
+    state = "Adult"
+  end init
+
+  start init through "outplant"
+    caged = false
+    age = config mgmt.outplantAge
+    state = "Adult"
+  end init
+end organism
+```
+
+Semantics:
+
+- Handlers inside `start init through` are written without an event suffix (e.g. `age = ...`); they
+  are implicitly `init` handlers for the tagged cohort.
+- Origin dispatch is a **pure replace**: a `create ... through "<origin>"` runs *only* that origin
+  block's handlers at init — the base `init` does **not** run for a tagged create. So each origin
+  block must supply the full birth state its cohort needs; shared defaults are repeated in each
+  block rather than left in a base `init`.
+- The origin tag is **stable** — chosen once at creation and never mutated — unlike `state`, which
+  changes over an entity's life. Origin is its own axis, not reused `state`.
+- Several origins created in the **same** substep are still told apart, because the tag lives on the
+  `create` call, not on the clock.
+- A `create` with no `through` runs the base `init`; existing models are unaffected. An origin with
+  no matching `start init through` block also falls back to the base `init`.
+- `start init through` blocks are only valid on entity types created via `create` (e.g. `organism`);
+  putting one on a `patch` or `simulation` is an error.
+
 ### External Data
 
 External data references let a simulation read preprocessed `.jshd` files at each patch using the `external` keyword. See the **Geospatial Data Preprocessing** section and the `preprocess` command for how `.jshd` files are produced.
@@ -880,12 +1038,85 @@ end organism
 
 The `wm2 → mjday` conversion fires automatically because `map`'s `from` clause expects `mjday`. The organism reads `external solar` directly.
 
-**Timestep access:**
+### External Time Axes and Explicit Reads
+
+JSHD v2 files can carry a declared temporal axis. Count axes use a numeric start, unit, increment,
+and count; ISO axes use date-only ISO-8601 dates and periods. JSHD v1 files and JSHD files made
+without time declarations are **timeless**: they support explicit index access but not coordinate
+or metadata access.
+
+The simulation loop, simulation clock, and external coordinate are distinct:
+
+- `meta.stepCount` is always the zero-based engine-loop counter relative to the simulation start.
+- In the default count mode, `steps.low` / `steps.high` remain the simulation window.
+- `meta.year` retains its legacy raw-timestep fallback. It warns once per run because this is not a
+  declared calendar; prefer a model-owned calendar attribute or ISO `meta.time` when appropriate.
+- ISO mode is opt-in with `time.type = "ISO"`, date-only `time.low`, `time.high`, and positive
+  `time.interval`. It exposes `meta.time` as the current ISO date string without changing
+  `meta.year` semantics.
 
 ```
-external variableName              # Current timestep
-external variableName at prior     # Previous timestep
-external variableName at N         # Timestep N (0-based)
+start simulation Main
+  time.type = "ISO"
+  time.low = "2026-01-01"
+  time.high = "2026-03-01"
+  time.interval = "P1M"
+end simulation
+```
+
+**Read forms:**
+
+```
+external variableName                         # Legacy: current raw timestep used as index; warns
+external variableName at expression           # Legacy: expression used as raw zero-based index; warns
+external variableName at index expression     # Explicit raw zero-based index
+external variableName at step expression      # Explicit count coordinate in the `step` unit
+external variableName at year expression      # Explicit count coordinate in the `year` unit
+external variableName at month expression     # Explicit count coordinate in the `month` unit
+external variableName at time expression      # Exact ISO date coordinate, e.g. `at time meta.time`
+```
+
+`at <unit> expression` first converts the expression through normal Josh unit aliases/conversions
+to the clause unit, then converts that value to the JSHD axis unit. Both conversions must exist.
+For example, if a resource axis is `yr`, declare aliases/conversions that make `years`, `year`, and
+`yr` compatible before using `external X at year someValue`.
+
+Use `at index` when raw record layout is genuinely intended. It is the only explicit index form and
+does not warn. Bare reads and legacy `at expression` reads warn once per resource; when metadata is
+available, the warning reports the declared range and suggests a coordinate-based replacement.
+
+ISO reads require an exact date match; they do not perform nearest-neighbor matching, resampling,
+or annual-to-monthly repetition. Invalid or unavailable coordinates are hard errors.
+
+**External temporal metadata:**
+
+```
+first year of external precipitation
+last year of external precipitation
+length of external precipitation
+unit of external precipitation
+
+first time of external rainfall
+last time of external rainfall
+```
+
+`first` and `last` return the requested count coordinate converted through Josh units, or ISO date
+strings when queried with `time`. `length` returns a count. `unit` returns the declared axis-unit
+label (`time` for ISO axes). These queries fail clearly for timeless JSHD files.
+
+**Examples:**
+
+```
+# Prepared annual data with a count axis declared as 2015..2100 year:
+scenarioStart.constant = first year of external precipitation
+scenarioEnd.constant = last year of external precipitation
+precip.step = external precipitation at year forcingYear
+
+# Prepared monthly data with an ISO axis matching the simulation clock:
+rain.step = external rainfall at time meta.time
+
+# A dated static event:
+fireImpact.step = external fireRbr at time "2020-09-01"
 ```
 
 **Patch-level mediation.** Introduce a patch attribute when the computation is genuinely patch-scale: combining multiple externals into a derived variable, applying shared threshold logic, sampling once per patch per step (e.g. a stochastic disturbance affecting all organisms on the patch), or aggregating across the patch's organisms. Organisms then read it via `here.<name>`.
@@ -958,13 +1189,25 @@ identifier within distance radial at prior
 
 Following reserved for future use and are not currently implemented:
 
-- Imports (`import`)
 - Named config (`config expression as identifier)`
 - Agent (`agent` and `organism` currently aliases)
 
-Following keywords are reserved and should not be used for user-defined entities or variables: `as`, `const`, `debug`, `disturbance`, `elif`, `else`, `end`, `if`, `management`, `limit`, `map`, `return`, `start`, `state`, `step`, `within`, `latitude`, `longitude`
+Following keywords are reserved and should not be used for user-defined entities or variables: `as`, `const`, `debug`, `disturbance`, `elif`, `else`, `end`, `if`, `management`, `limit`, `map`, `return`, `start`, `state`, `step`, `through`, `within`, `latitude`, `longitude`
 
 ## Other resources
 
  - [Additional documentation](https://www.joshsim.org/llms.txt)
  - [Latest Josh jar](https://www.joshsim.org/dist/main/joshsim-fat.jar)
+# Explicit Simulation Time and JSHD Time Axes
+
+Simulation loop position, optional ISO clock, and external-data coordinates are separate. The
+default count clock preserves `steps.low` / `steps.high`; `meta.stepCount` is zero-based and the
+`meta.year` fallback is the raw timestep. ISO mode is opt-in through `time.type = "ISO"` with
+date-only `time.low`, `time.high`, and positive `time.interval`; it exposes `meta.time` without
+changing `meta.year`.
+
+JSHD v2 may declare exact COUNT or ISO coordinates. Read them with `external X at <unit> expr` or
+`external X at time expr`; use `at index` for explicit raw indexing. JSHD v1 is timeless and only
+supports index access. No CF calendar interpretation, resampling, nearest-neighbor lookup, or
+annual repetition occurs. Bare and legacy implicit index reads warn once per resource. Unit aliases
+and conversions must support both expression-to-clause and clause-to-axis conversions.

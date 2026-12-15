@@ -89,10 +89,17 @@ public class PreprocessCommand implements Callable<Integer> {
 
   @Option(
       names = "--time-dim",
-      description = "Time dimension.",
+      description = "Time dimension. Ignored if --no-time-dim is given.",
       defaultValue = "calendar_year"
   )
   private String timeName;
+
+  @Option(
+      names = "--no-time-dim",
+      description = "Treat the source as having no time dimension, such as a flat raster.",
+      defaultValue = "false"
+  )
+  private boolean noTimeDim;
 
   @Option(
       names = "--timestep",
@@ -114,16 +121,46 @@ public class PreprocessCommand implements Callable<Integer> {
   )
   private boolean parallel;
 
+  @Option(names = "--time-type", description = "Declared JSHD time axis type: count or ISO",
+      defaultValue = "count")
+  private String timeType;
+
+  @Option(names = "--time-start", description = "Declared count coordinate or ISO start date")
+  private String timeStart;
+
+  @Option(names = "--time-unit", description = "Declared count-axis unit")
+  private String timeUnit;
+
+  @Option(names = "--time-count", description = "Number of declared temporal coordinates")
+  private String timeCount;
+
+  @Option(names = "--time-increment", description = "Count-axis coordinate increment")
+  private String timeIncrement;
+
+  @Option(names = "--time-interval", description = "ISO-8601 date period, for example P1M")
+  private String timeInterval;
+
+  @Option(names = "--time-instant", description = "Single count coordinate or ISO date")
+  private String timeInstant;
+
   @Mixin
   private OutputOptions output = new OutputOptions();
 
   @Override
   public Integer call() {
     try {
-      PreprocessUtil.PreprocessOptions options = new PreprocessUtil.PreprocessOptions(
-          crsCode, horizCoordName, vertCoordName, timeName,
-          timestep, defaultValue, parallel, amend
-      );
+      PreprocessOptions options = PreprocessOptions.builder()
+          .crsCode(crsCode)
+          .horizCoordName(horizCoordName)
+          .vertCoordName(vertCoordName)
+          .timeName(noTimeDim ? "" : timeName)
+          .timestep(timestep)
+          .defaultValue(defaultValue)
+          .parallel(parallel)
+          .amend(amend)
+          .timeAxis(TimeAxisParams.of(
+              timeType, timeStart, timeUnit, timeCount, timeIncrement, timeInterval, timeInstant))
+          .build();
       PreprocessUtil.preprocess(
           scriptFile, simulation, dataFile, variable, unitsStr, outputFile, options, output
       );

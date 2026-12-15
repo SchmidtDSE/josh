@@ -11,8 +11,6 @@ import io.fabric8.kubernetes.api.model.EnvVarBuilder;
 import io.fabric8.kubernetes.api.model.EnvVarSourceBuilder;
 import io.fabric8.kubernetes.api.model.Quantity;
 import io.fabric8.kubernetes.api.model.ResourceRequirements;
-import io.fabric8.kubernetes.api.model.Secret;
-import io.fabric8.kubernetes.api.model.SecretBuilder;
 import io.fabric8.kubernetes.api.model.Toleration;
 import io.fabric8.kubernetes.api.model.TolerationBuilder;
 import io.fabric8.kubernetes.api.model.batch.v1.Job;
@@ -21,11 +19,11 @@ import io.fabric8.kubernetes.client.Config;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.KubernetesClientBuilder;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.joshsim.util.MinioOptions;
+import org.joshsim.util.ReplicateSelection;
 
 
 /**
@@ -93,11 +91,19 @@ public class KubernetesTarget implements RemoteBatchTarget {
       String simulation,
       int replicates,
       Map<String, String> customTags,
-      int replicateStart
+      int replicateStart,
+      List<Integer> replicateIndices
   ) throws Exception {
     String secretName = SECRET_NAME_PREFIX + jobId;
 
-    createSecret(secretName);
+    KubernetesJobSecret.create(
+        client, config.getNamespace(), secretName, buildCredentials()
+    );
+
+    // An explicit index list sets the pod count to that list's size; each pod maps its
+    // JOB_COMPLETION_INDEX to an absolute replicate index via JOSH_REPLICATE_INDICES. Otherwise
+    // the Indexed Job runs `replicates` pods over the [start, start+count) range.
+    int completions = replicateIndices.isEmpty() ? replicates : replicateIndices.size();
 
     JobBuilder jobBuilder = new JobBuilder()
         .withNewMetadata()
@@ -108,9 +114,9 @@ public class KubernetesTarget implements RemoteBatchTarget {
         .endMetadata()
         .withNewSpec()
             .withCompletionMode("Indexed")
-            .withCompletions(replicates)
+            .withCompletions(completions)
             .withParallelism(
-                Math.min(config.getParallelism(), replicates)
+                Math.min(config.getParallelism(), completions)
             )
             .withBackoffLimit(BACKOFF_LIMIT)
             .withActiveDeadlineSeconds(
@@ -131,7 +137,7 @@ public class KubernetesTarget implements RemoteBatchTarget {
                         .withEnv(buildEnvVars(
                             secretName, jobId,
                             minioPrefix, simulation,
-                            customTags, replicateStart
+                            customTags, replicateStart, replicateIndices
                         ))
                         .withCommand(
                             ENTRYPOINT,
@@ -149,10 +155,16 @@ public class KubernetesTarget implements RemoteBatchTarget {
 
     Job job = jobBuilder.build();
 
-    client.batch().v1().jobs()
+    Job created = client.batch().v1().jobs()
         .inNamespace(config.getNamespace())
         .resource(job)
         .create();
+
+    // Hand the Secret to the Job so K8s garbage collection reaps it with the
+    // Job rather than leaving credentials behind in the namespace.
+    KubernetesJobSecret.bindToJob(
+        client, config.getNamespace(), secretName, created
+    );
   }
 
   /**
@@ -176,37 +188,14 @@ public class KubernetesTarget implements RemoteBatchTarget {
     return config;
   }
 
-  private void createSecret(String secretName) {
+  private Map<String, String> buildCredentials() {
     Map<String, String> resolved =
         minioOptions.getResolvedCredentials();
     // Pods use the explicit pod endpoint, not the host-resolved one
     resolved.put(
         "MINIO_ENDPOINT", config.getPodMinioEndpoint()
     );
-    Map<String, String> data = new HashMap<>();
-    resolved.forEach(
-        (k, v) -> data.put(k, encode(v))
-    );
-
-    Secret secret = new SecretBuilder()
-        .withNewMetadata()
-            .withName(secretName)
-            .withNamespace(config.getNamespace())
-        .endMetadata()
-        .withType("Opaque")
-        .withData(data)
-        .build();
-
-    client.secrets()
-        .inNamespace(config.getNamespace())
-        .resource(secret)
-        .create();
-  }
-
-  private static String encode(String value) {
-    return Base64.getEncoder().encodeToString(
-        value.getBytes(java.nio.charset.StandardCharsets.UTF_8)
-    );
+    return resolved;
   }
 
   private List<EnvVar> buildEnvVars(
@@ -215,7 +204,8 @@ public class KubernetesTarget implements RemoteBatchTarget {
       String minioPrefix,
       String simulation,
       Map<String, String> customTags,
-      int replicateStart
+      int replicateStart,
+      List<Integer> replicateIndices
   ) {
     List<EnvVar> envVars = new ArrayList<>();
     envVars.add(secretEnvVar(
@@ -238,7 +228,12 @@ public class KubernetesTarget implements RemoteBatchTarget {
           "JOSH_CUSTOM_TAGS", BatchArgUtil.encodeCustomTags(customTags)
       ));
     }
-    if (replicateStart != 0) {
+    if (!replicateIndices.isEmpty()) {
+      // Each pod reads its JOB_COMPLETION_INDEX-th entry from this list as its replicate index.
+      envVars.add(plainEnvVar(
+          "JOSH_REPLICATE_INDICES", ReplicateSelection.toCsv(replicateIndices)
+      ));
+    } else if (replicateStart != 0) {
       envVars.add(plainEnvVar(
           "JOSH_REPLICATE_OFFSET", String.valueOf(replicateStart)
       ));
