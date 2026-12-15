@@ -744,9 +744,16 @@ jobs:
       - name: Build and push batch worker image
         run: |
           IMAGE=ghcr.io/schmidtdse/josh/joshsim-batch
+          # Only main publishes :latest, which profiles pin by default. Other branches publish a
+          # channel tag (dev -> :dev) so a merge to dev never changes what :latest users run.
+          if [[ $GITHUB_REF == refs/heads/main ]]; then
+            CHANNEL=latest
+          else
+            CHANNEL=${GITHUB_REF_NAME//\//-}
+          fi
           docker build -f cloud-img/Dockerfile.batch \
             -t ${IMAGE}:${{ github.sha }} \
-            -t ${IMAGE}:latest \
+            -t ${IMAGE}:${CHANNEL} \
             .
           docker push ${IMAGE}:${{ github.sha }}
-          docker push ${IMAGE}:latest
+          docker push ${IMAGE}:${CHANNEL}

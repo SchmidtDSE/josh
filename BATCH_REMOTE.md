@@ -111,7 +111,8 @@ contiguous timesteps.
 
 ### Batch worker image
 
-`ghcr.io/schmidtdse/josh/joshsim-batch:latest` — single image with both entrypoints:
+`ghcr.io/schmidtdse/josh/joshsim-batch:latest` (built from `main`; `:dev` tracks `dev`, and
+`:<commit sha>` pins a build) — single image with both entrypoints:
 - `/app/run-entrypoint.sh` — stages from GCS, runs simulation at `--replicate-index`
 - `/app/preprocess-entrypoint.sh` — stages from GCS, preprocesses, uploads result .jshd
 
