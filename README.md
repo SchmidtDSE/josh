@@ -143,6 +143,8 @@ $ java -jar joshsim.jar batchRemote Main --target=nautilus \
 
 Stage inputs once with `stageToMinio` and dispatch any number of times against the shared prefix (useful when joshpy drives multiple simulations against the same data). Pass `--require-prestaged` to fail fast if the `.josh-staged.json` sentinel isn't present, or omit it to just warn on manual uploads.
 
+Each finished replicate writes a completion marker to `<prefix>/.josh-replicates/<jobId>/<replicate>.complete.json` (or `<replicate>.error.json`, with a `reason` such as `out_of_memory`, if it failed). The status is in the file name, so listing the folder shows which replicates are done, even after Kubernetes has cleaned up the Job. A missing marker means the replicate has not finished. See `llms-full.txt` for the marker format.
+
 Targets are defined as JSON profiles at `~/.josh/targets/<name>.json`. Two target types are supported:
 
 - **HTTP targets** — dispatch to any joshsim server (Cloud Run, self-hosted). The server runs all replicates in-process.

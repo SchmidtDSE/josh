@@ -23,6 +23,7 @@ import org.joshsim.lang.io.MapSerializeStrategy;
 import org.joshsim.util.MinioOptions;
 import org.joshsim.util.OutputOptions;
 import org.joshsim.util.OutputStepsParser;
+import org.joshsim.util.ReplicateMarkerWriter;
 import org.joshsim.util.ReplicateSelection;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Mixin;
@@ -150,6 +151,23 @@ public class RunCommand implements Callable<Integer> {
   )
   private int csvPrecision = MapSerializeStrategy.DEFAULT_MAX_DECIMAL_PLACES;
 
+  @Option(
+      names = "--completion-marker-prefix",
+      description = "MinIO prefix under which to write a JSON completion marker per replicate at "
+                  + "<prefix>/.josh-replicates/<job-id>/<replicate>.<status>.json: 'complete' "
+                  + "once the replicate's exports are written, or 'error' if the run fails or "
+                  + "is terminated first. Requires --job-id and MinIO configuration. Marker "
+                  + "write failures are logged and do not fail the run."
+  )
+  private String completionMarkerPrefix;
+
+  @Option(
+      names = "--job-id",
+      description = "Identifier of the dispatching batch job. Scopes and is recorded in "
+                  + "completion markers (see --completion-marker-prefix)."
+  )
+  private String jobId;
+
   /**
    * Parses custom parameter command-line options.
    *
@@ -237,6 +255,23 @@ public class RunCommand implements Callable<Integer> {
       return 1;
     }
 
+    // Configuration problems fail before the run rather than after it, when nothing could
+    // record the marker anyway.
+    Optional<ReplicateMarkerWriter> completionMarkers = Optional.empty();
+    if (completionMarkerPrefix != null && !completionMarkerPrefix.isBlank()) {
+      if (jobId == null || jobId.isBlank()) {
+        output.printError("--completion-marker-prefix requires --job-id");
+        return 1;
+      }
+      if (!minioOptions.isMinioOutput()) {
+        output.printError("--completion-marker-prefix requires MinIO configuration "
+            + "(--minio-endpoint or MINIO_ENDPOINT, plus credentials and bucket)");
+        return 1;
+      }
+      completionMarkers = Optional.of(ReplicateMarkerWriter.forMinio(
+          minioOptions, completionMarkerPrefix, jobId, output));
+    }
+
     RunUtil.RunOptions options = RunUtil.RunOptions.builder(file, simulation)
         .replicates(replicates)
         .replicateIndex(replicateIndex)
@@ -252,9 +287,18 @@ public class RunCommand implements Callable<Integer> {
         .dataFiles(dataFiles)
         .customParameters(customParameters)
         .minioOptions(minioOptions)
+        .completionMarkers(completionMarkers)
         .build();
 
-    RunUtil.RunResult result = RunUtil.run(options, output);
+    // Report replicates as terminated if the JVM is shut down mid-run (e.g. SIGTERM on pod
+    // eviction or spot preemption). Removed afterwards so a normal exit reports nothing extra.
+    completionMarkers.ifPresent(ReplicateMarkerWriter::installTerminationHook);
+    RunUtil.RunResult result;
+    try {
+      result = RunUtil.run(options, output);
+    } finally {
+      completionMarkers.ifPresent(ReplicateMarkerWriter::removeTerminationHook);
+    }
 
     if (result.getInitFailureStep().isPresent()) {
       JoshSimCommander.CommanderStepEnum failStep = result.getInitFailureStep().get();

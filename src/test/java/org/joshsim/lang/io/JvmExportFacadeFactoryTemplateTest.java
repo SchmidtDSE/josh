@@ -8,6 +8,7 @@ package org.joshsim.lang.io;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import java.util.List;
 import org.joshsim.pipeline.job.JoshJob;
 import org.joshsim.pipeline.job.JoshJobBuilder;
 import org.joshsim.pipeline.job.JoshJobFileInfo;
@@ -183,5 +184,20 @@ public class JvmExportFacadeFactoryTemplateTest {
 
     // Should handle zero replicate correctly
     assertEquals("output_example_1___variable___0.tif", result);
+  }
+
+  @Test
+  public void testExportTargetsRecordEachBuiltFacadeInOrder() {
+    JvmExportFacadeFactory factory = new JvmExportFacadeFactory(2, templateRenderer, null);
+
+    assertEquals(List.of(), factory.getExportTargets());
+
+    String patchPath = factory.getPath("file:///tmp/patches_{replicate}.csv");
+    factory.build(ExportTargetParser.parse(patchPath));
+    String metaPath = factory.getPath("file:///tmp/meta_{replicate}.csv");
+    factory.build(ExportTargetParser.parse(metaPath));
+
+    assertEquals(List.of("file:///tmp/patches_2.csv", "file:///tmp/meta_2.csv"),
+        factory.getExportTargets());
   }
 }

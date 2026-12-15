@@ -6,6 +6,7 @@
 
 package org.joshsim.cloud;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -351,6 +352,36 @@ class JoshSimBatchHandlerTest {
   }
 
   // --- Helpers ---
+
+  @Test
+  void markerPrefixUsesMinioPrefixWhenPresent() {
+    FormData.FormValue prefixVal = mock(FormData.FormValue.class);
+    when(formData.contains("minioPrefix")).thenReturn(true);
+    when(formData.getFirst("minioPrefix")).thenReturn(prefixVal);
+    when(prefixVal.getValue()).thenReturn("batch-jobs/abc/inputs");
+
+    assertEquals("batch-jobs/abc/inputs/",
+        JoshSimBatchHandler.resolveMarkerPrefix(formData, "job-1"));
+  }
+
+  @Test
+  void markerPrefixFallsBackToBatchStatusWithoutMinioPrefix() {
+    when(formData.contains("minioPrefix")).thenReturn(false);
+
+    assertEquals("batch-status/job-1/",
+        JoshSimBatchHandler.resolveMarkerPrefix(formData, "job-1"));
+  }
+
+  @Test
+  void markerPrefixFallsBackToBatchStatusForBlankMinioPrefix() {
+    FormData.FormValue prefixVal = mock(FormData.FormValue.class);
+    when(formData.contains("minioPrefix")).thenReturn(true);
+    when(formData.getFirst("minioPrefix")).thenReturn(prefixVal);
+    when(prefixVal.getValue()).thenReturn("  ");
+
+    assertEquals("batch-status/job-1/",
+        JoshSimBatchHandler.resolveMarkerPrefix(formData, "job-1"));
+  }
 
   private void setupValidApiKey() {
     FormData.FormValue apiKeyValue = mock(FormData.FormValue.class);
