@@ -6,11 +6,8 @@
 
 package org.joshsim.lang.io;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.StringTokenizer;
 import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 import org.joshsim.engine.entity.base.Entity;
@@ -250,18 +247,14 @@ public class CombinedExportFacade {
    * Parses a header string into an iterable collection of strings.
    *
    * <p>This method utilizes a comma as the delimiter to tokenize the provided header string
-   * and converts it into a list of strings that represent individual header elements.</p>
+   * and converts it into a list of strings that represent individual header elements. Parsing is
+   * shared with {@link ExportColumnsUtil} so inspection reports the same declared columns.</p>
    *
    * @param headerStr the header string to be parsed.
    * @return an iterable collection of strings parsed from the header string.
    */
   private Iterable<String> parseHeaderStr(String headerStr) {
-    StringTokenizer tokenizer = new StringTokenizer(headerStr, ",");
-    List<String> retVal = new ArrayList<>();
-    while (tokenizer.hasMoreTokens()) {
-      retVal.add(tokenizer.nextToken().replaceAll("\"", "").trim());
-    }
-    return retVal;
+    return ExportColumnsUtil.parseDeclaredColumns(headerStr);
   }
 
 }

@@ -1,27 +1,41 @@
 package org.joshsim.command;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.PrintStream;
 import java.lang.reflect.Field;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDate;
+import java.time.Period;
+import java.util.Arrays;
+import java.util.Optional;
+import java.util.Random;
 import org.joshsim.engine.geometry.PatchBuilderExtents;
 import org.joshsim.engine.value.converter.Units;
 import org.joshsim.engine.value.engine.ValueSupportFactory;
+import org.joshsim.precompute.BinaryGridSerializationStrategy;
 import org.joshsim.precompute.DoublePrecomputedGrid;
+import org.joshsim.precompute.GridSerializationStrategy;
 import org.joshsim.precompute.JshdUtil;
+import org.joshsim.precompute.TimeAxis;
+import org.joshsim.precompute.XzGridSerializationStrategy;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import picocli.CommandLine;
 
 /**
  * Unit tests for the {@link InspectJshdCommand} class.
@@ -494,6 +508,214 @@ public class InspectJshdCommandTest {
 
     String output = outContent.toString();
     assertEquals("Value at (2, 2, 0): 3.0 meters\n", output);
+  }
+
+  @Test
+  public void testMetadataPrintsHeaderWithoutVariable() throws IOException {
+    int exitCode = new CommandLine(new InspectJshdCommand())
+        .execute(testJshdFile.toString(), "--metadata");
+
+    assertEquals(0, exitCode, errContent.toString());
+    JsonNode metadata = new ObjectMapper().readTree(outContent.toString());
+    assertEquals(2, metadata.get("version").asInt());
+    assertEquals(0, metadata.get("minX").asLong());
+    assertEquals(2, metadata.get("maxX").asLong());
+    assertEquals(0, metadata.get("minY").asLong());
+    assertEquals(2, metadata.get("maxY").asLong());
+    assertEquals(0, metadata.get("minTimestep").asLong());
+    assertEquals(1, metadata.get("maxTimestep").asLong());
+    assertEquals(3, metadata.get("width").asLong());
+    assertEquals(3, metadata.get("height").asLong());
+    assertEquals("meters", metadata.get("units").asText());
+    assertTrue(metadata.get("timeAxis").isNull());
+    assertFalse(metadata.has("csv"));
+  }
+
+  @Test
+  public void testMetadataAcceptsDataVariableAndIgnoresCoordinates() {
+    int exitCode = new CommandLine(new InspectJshdCommand())
+        .execute(testJshdFile.toString(), "data", "0", "0", "0", "--metadata");
+
+    assertEquals(0, exitCode, errContent.toString());
+    assertTrue(outContent.toString().contains("\"version\": 2"), outContent.toString());
+    assertFalse(outContent.toString().contains("Value at"), outContent.toString());
+  }
+
+  @Test
+  public void testMetadataRejectsUnknownVariable() {
+    int exitCode = new CommandLine(new InspectJshdCommand())
+        .execute(testJshdFile.toString(), "nonexistent", "--metadata");
+
+    assertEquals(6, exitCode);
+    assertTrue(errContent.toString().contains("Variable 'nonexistent' not found"));
+  }
+
+  @Test
+  public void testMetadataAndToCsvAreMutuallyExclusive() {
+    Path csvOutput = tempDir.resolve("output.csv");
+
+    int exitCode = new CommandLine(new InspectJshdCommand()).execute(
+        testJshdFile.toString(), "data", "--metadata", "--to-csv", csvOutput.toString());
+
+    assertEquals(10, exitCode);
+    assertTrue(errContent.toString().contains("mutually exclusive"), errContent.toString());
+    assertFalse(csvOutput.toFile().exists());
+  }
+
+  @Test
+  public void testVariableStillRequiredWithoutMetadata() {
+    int exitCode = new CommandLine(new InspectJshdCommand())
+        .execute(testJshdFile.toString());
+
+    assertEquals(6, exitCode);
+    assertTrue(errContent.toString().contains("Variable name is required"),
+        errContent.toString());
+  }
+
+  @Test
+  public void testMetadataReportsCountTimeAxis() throws IOException {
+    TimeAxis axis = TimeAxis.countRange(
+        "time", "year", BigDecimal.valueOf(2015), new BigDecimal("0.5"), 2);
+    Path file = writeGrid("count.jshd", 2, 3, Optional.of(axis), false);
+
+    int exitCode = new CommandLine(new InspectJshdCommand())
+        .execute(file.toString(), "--metadata");
+
+    assertEquals(0, exitCode, errContent.toString());
+    JsonNode timeAxis = new ObjectMapper().readTree(outContent.toString()).get("timeAxis");
+    assertEquals("count", timeAxis.get("type").asText());
+    assertEquals("range", timeAxis.get("kind").asText());
+    assertEquals("time", timeAxis.get("coordinateName").asText());
+    assertTrue(timeAxis.get("start").isNumber());
+    assertEquals(2015, timeAxis.get("start").asInt());
+    assertEquals(new BigDecimal("0.5"), timeAxis.get("increment").decimalValue());
+    assertTrue(timeAxis.get("interval").isNull());
+    assertEquals("year", timeAxis.get("countUnit").asText());
+    assertEquals(2, timeAxis.get("count").asLong());
+  }
+
+  @Test
+  public void testMetadataReportsIsoTimeAxisFromJshdz() throws IOException {
+    TimeAxis axis = TimeAxis.isoRange(
+        "time", LocalDate.parse("2026-01-01"), Period.parse("P1M"), 2);
+    Path file = writeGrid("iso.jshdz", 2, 3, Optional.of(axis), true);
+
+    int exitCode = new CommandLine(new InspectJshdCommand())
+        .execute(file.toString(), "--metadata");
+
+    assertEquals(0, exitCode, errContent.toString());
+    JsonNode metadata = new ObjectMapper().readTree(outContent.toString());
+    assertEquals(3, metadata.get("width").asLong());
+    JsonNode timeAxis = metadata.get("timeAxis");
+    assertEquals("iso", timeAxis.get("type").asText());
+    assertEquals("2026-01-01", timeAxis.get("start").asText());
+    assertTrue(timeAxis.get("increment").isNull());
+    assertEquals("P1M", timeAxis.get("interval").asText());
+    assertTrue(timeAxis.get("countUnit").isNull());
+    assertEquals(2, timeAxis.get("count").asLong());
+  }
+
+  @Test
+  public void testMetadataReportsInstantWithoutIncrement() throws IOException {
+    TimeAxis axis = TimeAxis.countInstant("time", "year", BigDecimal.valueOf(2020));
+    Path file = writeGrid("instant.jshd", 1, 3, Optional.of(axis), false);
+
+    int exitCode = new CommandLine(new InspectJshdCommand())
+        .execute(file.toString(), "--metadata");
+
+    assertEquals(0, exitCode, errContent.toString());
+    JsonNode timeAxis = new ObjectMapper().readTree(outContent.toString()).get("timeAxis");
+    assertEquals("instant", timeAxis.get("kind").asText());
+    assertEquals(2020, timeAxis.get("start").asInt());
+    assertTrue(timeAxis.get("increment").isNull());
+    assertEquals(1, timeAxis.get("count").asLong());
+  }
+
+  @Test
+  public void testMetadataReadsOnlyHeaderOfJshd() throws IOException {
+    // Without its grid values the file cannot be loaded but its header can still be described.
+    Path file = writeGrid("full.jshd", 2, 50, Optional.empty(), false);
+    byte[] bytes = Files.readAllBytes(file);
+    Path truncated = tempDir.resolve("truncated.jshd");
+    Files.write(truncated, Arrays.copyOf(bytes, bytes.length - 2 * 50 * 50 * Double.BYTES));
+
+    int exitCode = new CommandLine(new InspectJshdCommand())
+        .execute(truncated.toString(), "--metadata");
+
+    assertEquals(0, exitCode, errContent.toString());
+    assertTrue(outContent.toString().contains("\"width\": 50"), outContent.toString());
+  }
+
+  @Test
+  public void testMetadataDecompressesOnlyHeaderOfJshdz() throws IOException {
+    // Random values compress poorly so the file is large. XZ decodes in LZMA2 chunks of at most
+    // 64 KiB compressed, so a prefix covering the first chunk is all the header needs.
+    Path file = writeGrid("full.jshdz", 2, 250, Optional.empty(), true);
+    byte[] bytes = Files.readAllBytes(file);
+    int prefixLength = 128 * 1024;
+    assertTrue(bytes.length > 4 * prefixLength, "fixture should be large: " + bytes.length);
+    Path truncated = tempDir.resolve("truncated.jshdz");
+    Files.write(truncated, Arrays.copyOf(bytes, prefixLength));
+
+    int exitCode = new CommandLine(new InspectJshdCommand())
+        .execute(truncated.toString(), "--metadata");
+
+    assertEquals(0, exitCode, errContent.toString());
+    assertTrue(outContent.toString().contains("\"height\": 250"), outContent.toString());
+  }
+
+  @Test
+  public void testMetadataOfCorruptFile() throws IOException {
+    Path corruptedFile = tempDir.resolve("corrupted.jshd");
+    Files.write(corruptedFile, "corrupted data".getBytes());
+
+    int exitCode = new CommandLine(new InspectJshdCommand())
+        .execute(corruptedFile.toString(), "--metadata");
+
+    assertEquals(8, exitCode);
+    assertTrue(errContent.toString().contains("Unsupported JSHD version"), errContent.toString());
+  }
+
+  /**
+   * Write a square grid of random values in meters to a temporary file.
+   *
+   * @param name The name of the file to write within the temporary directory.
+   * @param timesteps The number of timesteps in the grid.
+   * @param size The width and height of the grid.
+   * @param timeAxis The declared time axis if any.
+   * @param compressed True to write JSHDZ and false to write JSHD.
+   * @return Path to the written file.
+   */
+  private Path writeGrid(String name, int timesteps, int size, Optional<TimeAxis> timeAxis,
+        boolean compressed) throws IOException {
+    PatchBuilderExtents extents = mock(PatchBuilderExtents.class);
+    when(extents.getTopLeftX()).thenReturn(BigDecimal.ZERO);
+    when(extents.getTopLeftY()).thenReturn(BigDecimal.ZERO);
+    when(extents.getBottomRightX()).thenReturn(BigDecimal.valueOf(size - 1));
+    when(extents.getBottomRightY()).thenReturn(BigDecimal.valueOf(size - 1));
+
+    Random random = new Random(1);
+    double[][][] innerValues = new double[timesteps][size][size];
+    for (double[][] slice : innerValues) {
+      for (double[] row : slice) {
+        for (int x = 0; x < size; x++) {
+          row[x] = random.nextDouble();
+        }
+      }
+    }
+
+    DoublePrecomputedGrid grid = new DoublePrecomputedGrid(
+        valueFactory, extents, 0, timesteps - 1, Units.of("meters"), innerValues, timeAxis);
+    GridSerializationStrategy strategy = new BinaryGridSerializationStrategy(valueFactory);
+    if (compressed) {
+      strategy = new XzGridSerializationStrategy(strategy);
+    }
+
+    Path file = tempDir.resolve(name);
+    try (OutputStream outputStream = Files.newOutputStream(file)) {
+      strategy.serialize(grid, outputStream);
+    }
+    return file;
   }
 
   /**

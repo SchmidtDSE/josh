@@ -184,11 +184,12 @@ Inspects values in preprocessed JSHD or JSHDZ files at specific coordinates and 
 
 ```bash
 java -jar joshsim-fat.jar inspectJshd <file.jshd|file.jshdz> <variable> <timestep> <x> <y>
+java -jar joshsim-fat.jar inspectJshd <file.jshd|file.jshdz> --metadata
 ```
 
 **Parameters:**
 - `<file.jshd>` or `<file.jshdz>`: Path to JSHD or JSHDZ file to inspect
-- `<variable>`: Variable name to examine
+- `<variable>`: Variable name to examine (always `data`; optional with `--metadata`)
 - `<timestep>`: Time step to inspect
 - `<x>`: X coordinate (grid space)
 - `<y>`: Y coordinate (grid space)
@@ -205,9 +206,33 @@ java -jar joshsim-fat.jar inspectJshd <file.jshd|file.jshdz> <variable> <timeste
   "csv": "/path/to/output.csv"
 }
 ```
+- `--metadata`: Print the file's header as JSON instead of inspecting a value. Only the header is read (and, for `.jshdz`, decompressed), so this is fast even for very large files, and no CSV is written. `<variable>` is optional (if given it must be `data`) and `<timestep>`, `<x>`, and `<y>` are ignored. Cannot be combined with `--to-csv`. `timeAxis` is `null` for version 1 files or when no time axis was declared during preprocessing. Count axes give `start` and `increment` as numbers with a `countUnit`, ISO axes give `start` as a date and `interval` as an ISO-8601 period, and instants (`kind` of `instant`) have a null `increment` / `interval`:
+```bash
+java -jar joshsim-fat.jar inspectJshd temperature.jshd --metadata
+```
+```json
+{
+  "version": 2,
+  "minX": 0, "maxX": 922,
+  "minY": 0, "maxY": 1112,
+  "minTimestep": 0, "maxTimestep": 2,
+  "width": 923, "height": 1113,
+  "units": "K",
+  "timeAxis": {
+    "type": "count",
+    "kind": "range",
+    "coordinateName": "time",
+    "start": 2024,
+    "increment": 1,
+    "interval": null,
+    "countUnit": "year",
+    "count": 3
+  }
+}
+```
 
 ### `inspect-exports` - Export Path Extraction
-Parses a Josh script and extracts the configured export and debug file paths from a simulation without running it. Useful for build systems, CI/CD pipelines, and tooling that needs to know where simulation outputs will be written.
+Parses a Josh script and extracts the configured export and debug file paths from a simulation without running it, along with the columns each export will contain. Useful for build systems, CI/CD pipelines, and tooling that needs to know where simulation outputs will be written and what they will hold.
 
 ```bash
 java -jar joshsim-fat.jar inspect-exports <script.josh> <SimulationName> [OPTIONS]
@@ -220,6 +245,22 @@ java -jar joshsim-fat.jar inspect-exports <script.josh> <SimulationName> [OPTION
 **Options:**
 - `--json`: Output in JSON format; this is the default and the flag is accepted for explicitness
 - `--no-json`, `--plain`: Output plain text instead of JSON
+
+**Columns:** Each configured entry under `exportFiles` reports `columns`, `columnsDeclared`, and `columnsByEntity` (debug files do not). Columns are found from entity definitions without running the simulation: the `export.*` attributes (prefix removed) of the patch named by `grid.patch` for `patch`, of the simulation for `meta`, and of every organism / agent and disturbance for `entity`. Then come `position.x` and `position.y` (not for `meta`, which has no position), `position.longitude` and `position.latitude` when the grid is in degrees with a size in meters (not for `memory://` editor targets), and finally `step` and `replicate`. If `exportFiles.<target>.columns` is declared, `columns` is exactly that list (`columnsDeclared` is `true`) since only declared columns are written. `columnsByEntity` gives the columns each entity type's records carry. Inferred columns are listed in a stable order which may differ from the column order of the written CSV. Units are not reported as they are only known at runtime.
+```json
+"patch": {
+  "raw": "file:///tmp/out.csv",
+  "protocol": "file",
+  "host": "",
+  "path": "/tmp/out.csv",
+  "fileType": "csv",
+  "columns": ["meanHeight", "treeCount", "position.x", "position.y", "position.longitude", "position.latitude", "step", "replicate"],
+  "columnsDeclared": false,
+  "columnsByEntity": {
+    "Default": ["meanHeight", "treeCount", "position.x", "position.y", "position.longitude", "position.latitude", "step", "replicate"]
+  }
+}
+```
 
 ### `inspect-imports` - Import Path Discovery
 Parses a Josh script and lists every `import "path"` reachable from it (including nested imports), without running the simulation. Useful for build systems, CI/CD pipelines, and tooling (such as joshpy) that needs to know which files make up a model.

@@ -163,6 +163,22 @@ public class GridInfoExtractor {
   }
 
   /**
+   * Determines if the grid is defined in degrees with a cell size in meters.
+   *
+   * <p>This is the condition under which a local run gives its exports Earth-space extents, so
+   * that records gain longitude and latitude alongside their grid-space position. It mirrors the
+   * checks made when building the input / output layer in RunUtil and JoshSimFacade.</p>
+   *
+   * @return True if the grid start is given in degrees and the cell size in meters.
+   */
+  public boolean hasDegreesWithMetricSize() {
+    boolean hasDegrees = getStartStr().contains("degree");
+    String sizeStr = getSize().getUnits().toString();
+    boolean sizeMeters = sizeStr.equals("m") || sizeStr.equals("meter") || sizeStr.equals("meters");
+    return hasDegrees && sizeMeters;
+  }
+
+  /**
    * Gets the optional steps low value.
    *
    * @return Optional containing the steps low value if defined
