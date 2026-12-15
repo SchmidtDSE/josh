@@ -4,6 +4,8 @@
 # Expects env vars: JOSH_MINIO_PREFIX, JOSH_SIMULATION
 # Optional: JOSH_SCRIPT names the entry script when the staged layout is not
 # the usual "sim.josh (or the one root-level .josh) plus imported overlays".
+# Optional: JOSH_DATA_PREFIXES lists shared data prefixes (newline-delimited)
+# staged into the same work dir as JOSH_MINIO_PREFIX.
 # MinIO creds (MINIO_ENDPOINT, etc.) are picked up automatically
 # by HierarchyConfig from the environment.
 #
@@ -36,11 +38,29 @@ if [ -n "$MINIO_HOST" ]; then
   done
 fi
 
+# Build one --prefix per shared data prefix, then the run prefix. All of them
+# go to a single stageFromMinio call: it lists every prefix before downloading,
+# so a file that two prefixes both supply fails staging instead of one copy
+# silently replacing the other, and the JVM starts once rather than per prefix.
+# JOSH_DATA_PREFIXES is newline-delimited like JOSH_CUSTOM_TAGS below. The
+# flags are collected in "$@" (the jar path is already in $JAR) so a prefix
+# containing spaces survives as one argument.
+set --
+if [ -n "${JOSH_DATA_PREFIXES:-}" ]; then
+  while IFS= read -r line; do
+    if [ -n "$line" ]; then
+      set -- "$@" "--prefix=$line"
+    fi
+  done <<EOF
+$JOSH_DATA_PREFIXES
+EOF
+fi
+set -- "$@" "--prefix=$JOSH_MINIO_PREFIX"
+
 # Retry stageFromMinio for transient network hiccups post-cold-start.
 STAGE_OK=0
 for attempt in 1 2 3; do
-  if java -jar "$JAR" stageFromMinio \
-       --prefix="$JOSH_MINIO_PREFIX" \
+  if java -jar "$JAR" stageFromMinio "$@" \
        --output-dir="$WORK_DIR"; then
     STAGE_OK=1
     break

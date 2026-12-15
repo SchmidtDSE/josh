@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -70,6 +71,10 @@ import org.joshsim.util.ReplicateSelection;
  *       into {@code workDir} before running. Controls input staging only, not outputs.</li>
  *   <li>{@code minioPrefix} — required when {@code stageFromMinio=true}. The object prefix
  *       to download from (e.g., {@code batch-jobs/abc/inputs/}).</li>
+ *   <li>{@code dataPrefixes} — optional, only with {@code stageFromMinio=true}. Newline-delimited
+ *       shared data prefixes staged into {@code workDir} alongside {@code minioPrefix}, each at
+ *       paths relative to its own prefix. A file present under more than one prefix fails
+ *       staging.</li>
  * </ul>
  */
 public class JoshSimBatchHandler implements HttpHandler {
@@ -245,6 +250,12 @@ public class JoshSimBatchHandler implements HttpHandler {
         && "true".equalsIgnoreCase(formData.getFirst("stageFromMinio").getValue());
 
     if (!shouldStage) {
+      // Data prefixes only mean anything to staging; ignoring them would run against
+      // whatever happens to be in workDir instead.
+      if (formData.contains("dataPrefixes")) {
+        return Optional.of(
+            new StagingError(400, "dataPrefixes requires stageFromMinio=true"));
+      }
       return Optional.empty();
     }
 
@@ -253,7 +264,19 @@ public class JoshSimBatchHandler implements HttpHandler {
           new StagingError(400, "minioPrefix is required when stageFromMinio=true"));
     }
 
-    String minioPrefix = formData.getFirst("minioPrefix").getValue();
+    // Shared data prefixes first, then the run prefix. Order only affects logging: a path
+    // present under two prefixes fails staging rather than one copy replacing the other.
+    List<String> prefixes = new ArrayList<>();
+    if (formData.contains("dataPrefixes")) {
+      prefixes.addAll(parseDataPrefixes(formData.getFirst("dataPrefixes").getValue()));
+    }
+    prefixes.add(formData.getFirst("minioPrefix").getValue());
+    try {
+      MinioStagingUtil.requireDisjointPrefixes(prefixes);
+    } catch (IllegalArgumentException e) {
+      return Optional.of(new StagingError(400, e.getMessage()));
+    }
+
     try {
       if (!workDir.exists() && !workDir.mkdirs()) {
         return Optional.of(
@@ -261,7 +284,7 @@ public class JoshSimBatchHandler implements HttpHandler {
       }
       MinioOptions minioOptions = new MinioOptions();
       MinioHandler minio = new MinioHandler(minioOptions, new OutputOptions());
-      MinioStagingUtil.stageFromMinio(minio, minioPrefix, workDir, new OutputOptions());
+      MinioStagingUtil.stageFromMinio(minio, prefixes, workDir, new OutputOptions());
     } catch (Exception e) {
       return Optional.of(
           new StagingError(500, "Staging from MinIO failed: " + e.getMessage()));
@@ -353,6 +376,26 @@ public class JoshSimBatchHandler implements HttpHandler {
             + "' conflicts with reserved template variable");
       }
       parsed.put(name, value);
+    }
+    return parsed;
+  }
+
+  /**
+   * Splits the {@code dataPrefixes} form value (newline-delimited, as written by
+   * {@code BatchArgUtil.encodeDataPrefixes}) into a list, dropping blank lines.
+   *
+   * <p>Lines are otherwise kept verbatim, as {@code run-entrypoint.sh} does with the same
+   * encoding, so both targets stage exactly the same keys.</p>
+   *
+   * @param raw The raw form value.
+   * @return The prefixes in the order given; empty if none.
+   */
+  static List<String> parseDataPrefixes(String raw) {
+    List<String> parsed = new ArrayList<>();
+    for (String line : raw.split("\n")) {
+      if (!line.isBlank()) {
+        parsed.add(line);
+      }
     }
     return parsed;
   }

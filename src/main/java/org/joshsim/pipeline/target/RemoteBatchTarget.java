@@ -54,9 +54,15 @@ public interface RemoteBatchTarget {
    *     selects the {@code [replicateStart, replicateStart+replicates)} range and preserves prior
    *     behavior; when non-empty, these indices are run exactly and supersede
    *     {@code replicates}/{@code replicateStart}.
+   * @param dataPrefixes Additional MinIO prefixes, typically shared preprocessed data, staged
+   *     into the same work directory as {@code minioPrefix}. Each prefix's objects land at their
+   *     path relative to that prefix, so the {@code .josh} script's relative external paths
+   *     resolve as if everything had been staged under one prefix. A relative path supplied by
+   *     more than one prefix fails the job. An empty list stages {@code minioPrefix} alone and
+   *     preserves prior behavior.
    * @throws Exception If the dispatch fails (e.g., network error, auth failure).
    */
   void dispatch(String jobId, String minioPrefix, String simulation, int replicates,
-      Map<String, String> customTags, int replicateStart, List<Integer> replicateIndices)
-      throws Exception;
+      Map<String, String> customTags, int replicateStart, List<Integer> replicateIndices,
+      List<String> dataPrefixes) throws Exception;
 }

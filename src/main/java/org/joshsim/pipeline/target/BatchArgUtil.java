@@ -6,6 +6,7 @@
 
 package org.joshsim.pipeline.target;
 
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -43,5 +44,30 @@ public final class BatchArgUtil {
     return customTags.entrySet().stream()
         .map(e -> e.getKey() + "=" + e.getValue())
         .collect(Collectors.joining("\n"));
+  }
+
+  /**
+   * Encodes data prefixes as a newline-delimited string.
+   *
+   * <p>Used both as a K8s env var ({@code JOSH_DATA_PREFIXES}) and as an HTTP form field
+   * ({@code dataPrefixes}). The pod-side {@code run-entrypoint.sh} reads the env var and passes
+   * one {@code --prefix} to {@code stageFromMinio} per non-empty line; the server-side
+   * {@link org.joshsim.cloud.JoshSimBatchHandler} splits the form value the same way. Newline
+   * delimiting matches {@link #encodeCustomTags} and lets POSIX {@code sh} split the list
+   * without {@code jq}. Object keys may contain commas or spaces but not, in practice, line
+   * breaks, so a prefix containing one is rejected rather than silently split in two.</p>
+   *
+   * @param dataPrefixes Prefixes in staging order; may be empty but must not be null.
+   * @return Newline-delimited prefixes, or empty string if the list is empty.
+   * @throws IllegalArgumentException If a prefix is blank or contains a line break.
+   */
+  public static String encodeDataPrefixes(List<String> dataPrefixes) {
+    for (String prefix : dataPrefixes) {
+      if (prefix.isBlank() || prefix.contains("\n") || prefix.contains("\r")) {
+        throw new IllegalArgumentException(
+            "Data prefix must be non-blank and must not contain a line break: '" + prefix + "'");
+      }
+    }
+    return String.join("\n", dataPrefixes);
   }
 }

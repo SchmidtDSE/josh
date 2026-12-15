@@ -7,8 +7,10 @@
 package org.joshsim.pipeline.target;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -51,5 +53,38 @@ class BatchArgUtilTest {
     // Decoder splits on the first '=' so values may contain '='
     assertEquals("expr=a=b+c",
         BatchArgUtil.encodeCustomTags(Map.of("expr", "a=b+c")));
+  }
+
+  @Test
+  void encodeDataPrefixes_emptyList_returnsEmptyString() {
+    assertEquals("", BatchArgUtil.encodeDataPrefixes(List.of()));
+  }
+
+  @Test
+  void encodeDataPrefixes_multiplePrefixes_areNewlineDelimitedInOrder() {
+    assertEquals("shared/b/\nshared/a/",
+        BatchArgUtil.encodeDataPrefixes(List.of("shared/b/", "shared/a/")));
+  }
+
+  @Test
+  void encodeDataPrefixes_commasAndSpaces_arePreservedVerbatim() {
+    // Only line breaks delimit, so keys with commas or spaces survive intact.
+    assertEquals("shared/data v3,final/",
+        BatchArgUtil.encodeDataPrefixes(List.of("shared/data v3,final/")));
+  }
+
+  @Test
+  void encodeDataPrefixes_lineBreakInPrefix_isRejected() {
+    assertThrows(IllegalArgumentException.class,
+        () -> BatchArgUtil.encodeDataPrefixes(List.of("shared/\nevil/")));
+    assertThrows(IllegalArgumentException.class,
+        () -> BatchArgUtil.encodeDataPrefixes(List.of("shared/\r")));
+  }
+
+  @Test
+  void encodeDataPrefixes_blankPrefix_isRejected() {
+    // A blank line would be dropped by the decoder, silently losing a prefix.
+    assertThrows(IllegalArgumentException.class,
+        () -> BatchArgUtil.encodeDataPrefixes(List.of("shared/", " ")));
   }
 }

@@ -11,6 +11,7 @@
 package org.joshsim.command;
 
 import java.io.File;
+import java.util.List;
 import java.util.concurrent.Callable;
 import org.joshsim.util.MinioHandler;
 import org.joshsim.util.MinioOptions;
@@ -22,11 +23,13 @@ import picocli.CommandLine.Option;
 
 
 /**
- * Downloads all objects under a MinIO prefix to a local directory.
+ * Downloads all objects under one or more MinIO prefixes to a local directory.
  *
  * <p>Each object is written to {@code <output-dir>/<filename>} where filename is the
- * object key with the prefix stripped. The output directory is created if it does not
- * exist.</p>
+ * object key with its prefix stripped. The output directory is created if it does not
+ * exist. With several {@code --prefix} values the prefixes are merged into the one output
+ * directory, which is how a batch pod combines shared data prefixes with its run prefix;
+ * see {@link MinioStagingUtil#stageFromMinio(MinioHandler, List, File, OutputOptions)}.</p>
  */
 @Command(
     name = "stageFromMinio",
@@ -38,10 +41,12 @@ public class StageFromMinioCommand implements Callable<Integer> {
 
   @Option(
       names = "--prefix",
-      description = "MinIO object prefix to download from (e.g. batch-jobs/abc/inputs/)",
+      description = "MinIO object prefix to download from (e.g. batch-jobs/abc/inputs/). "
+          + "Can be specified multiple times to merge several prefixes into the output "
+          + "directory; a file present under more than one prefix is an error.",
       required = true
   )
-  private String prefix;
+  private List<String> prefixes;
 
   @Option(
       names = "--output-dir",
@@ -66,7 +71,7 @@ public class StageFromMinioCommand implements Callable<Integer> {
         return 1;
       }
 
-      MinioStagingUtil.stageFromMinio(minio, prefix, outputDir, output);
+      MinioStagingUtil.stageFromMinio(minio, prefixes, outputDir, output);
       return 0;
 
     } catch (Exception e) {
