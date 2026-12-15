@@ -295,7 +295,7 @@ We use the following open source technologies:
 - [UCAR NetCDF](https://www.unidata.ucar.edu/software/netcdf-java/) for NetCDF support under [BSD-3](https://github.com/Unidata/netcdf-java/blob/master/LICENSE).
 - [Undertow](https://undertow.io/) for the local web server under [Apache v2](https://github.com/undertow-io/undertow/blob/master/LICENSE.txt).
 
-Inspired by [cdibase](https://github.com/sampottinger/cdibase) for automaton pattern but code was not re-used. We recommend [Temurin](https://projects.eclipse.org/projects/adoptium.temurin).
+We recommend [Temurin](https://projects.eclipse.org/projects/adoptium.temurin). Prior version inspired by [cdibase](https://github.com/sampottinger/cdibase) for automaton pattern but code was not re-used and that pattern was removed in a prior version.
 
 ---
 
