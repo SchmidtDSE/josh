@@ -20,6 +20,7 @@ start simulation Main
 end simulation
 
 start patch Default
+  # ISO-clock exports get a `time` column automatically; an explicit export.time takes precedence.
   export.time.step = meta.time
   # meta.year remains the legacy raw timestep (0, 1, 2); use meta.time or a model attribute for
   # calendar semantics.

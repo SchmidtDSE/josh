@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Optional;
 import org.joshsim.engine.entity.base.Entity;
 import org.joshsim.lang.io.ExportFacade;
+import org.joshsim.lang.io.IsoTimeExportColumn;
 import org.joshsim.lang.io.MapSerializeStrategy;
 import org.joshsim.lang.io.OutputStreamStrategy;
 import org.joshsim.wire.NamedMap;
@@ -26,6 +27,7 @@ public class MemoryExportFacade implements ExportFacade {
   private final OutputStream outputStream;
   private final MapExportSerializeStrategy serializeStrategy;
   private final StringMapWriteStrategy writeStrategy;
+  private final IsoTimeExportColumn timeColumn;
 
   /**
    * Constructs a CsvExportFacade object with the specified export target / output stream strategy.
@@ -34,8 +36,21 @@ public class MemoryExportFacade implements ExportFacade {
    * @param target The name of this export like "patches" as it should be tagged in memory.
    */
   public MemoryExportFacade(OutputStreamStrategy outputStrategy, String target) {
+    this(outputStrategy, target, IsoTimeExportColumn.disabled());
+  }
+
+  /**
+   * Constructs a MemoryExportFacade which also labels records with the ISO simulation date.
+   *
+   * @param outputStrategy The strategy to provide an output stream for writing the exported data.
+   * @param target The name of this export like "patches" as it should be tagged in memory.
+   * @param timeColumn The ISO date column to add before step, disabled for count-mode simulations.
+   */
+  public MemoryExportFacade(OutputStreamStrategy outputStrategy, String target,
+        IsoTimeExportColumn timeColumn) {
     serializeStrategy = new MapSerializeStrategy();
     writeStrategy = new MemoryWriteStrategy(target);
+    this.timeColumn = timeColumn;
 
     try {
       outputStream = outputStrategy.open();
@@ -61,6 +76,9 @@ public class MemoryExportFacade implements ExportFacade {
       // Add all original data first
       original.entrySet().forEach(entry -> serialized.put(entry.getKey(), entry.getValue()));
 
+      // Add ISO date column before step if the simulation uses the ISO clock
+      timeColumn.addTo(serialized, step);
+
       // Add step column (before replicate)
       serialized.put("step", Long.toString(step));
 
@@ -81,6 +99,9 @@ public class MemoryExportFacade implements ExportFacade {
       // Add all original data first
       namedMap.getTarget().entrySet().forEach(entry ->
           serialized.put(entry.getKey(), entry.getValue()));
+
+      // Add ISO date column before step if the simulation uses the ISO clock
+      timeColumn.addTo(serialized, step);
 
       // Add step column (before replicate)
       serialized.put("step", Long.toString(step));

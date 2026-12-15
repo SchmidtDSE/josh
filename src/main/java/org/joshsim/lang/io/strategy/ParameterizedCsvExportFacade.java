@@ -22,6 +22,7 @@ import org.joshsim.compat.QueueServiceCallback;
 import org.joshsim.engine.entity.base.Entity;
 import org.joshsim.lang.io.ExportFacade;
 import org.joshsim.lang.io.ExportTask;
+import org.joshsim.lang.io.IsoTimeExportColumn;
 import org.joshsim.wire.NamedMap;
 
 /**
@@ -55,11 +56,7 @@ public class ParameterizedCsvExportFacade implements ExportFacade {
    */
   public ParameterizedCsvExportFacade(ParameterizedOutputStreamGenerator streamGenerator,
                                       MapExportSerializeStrategy serializeStrategy) {
-    this.streamGenerator = streamGenerator;
-    this.serializeStrategy = serializeStrategy;
-    this.header = Optional.empty();
-    this.innerWriter = new InnerWriter(streamGenerator, serializeStrategy, Optional.empty());
-    this.queueService = CompatibilityLayerKeeper.get().createQueueService(innerWriter);
+    this(streamGenerator, serializeStrategy, Optional.empty(), IsoTimeExportColumn.disabled());
   }
 
   /**
@@ -73,11 +70,27 @@ public class ParameterizedCsvExportFacade implements ExportFacade {
       ParameterizedOutputStreamGenerator streamGenerator,
       MapExportSerializeStrategy serializeStrategy,
       Iterable<String> header) {
+    this(streamGenerator, serializeStrategy, Optional.of(header), IsoTimeExportColumn.disabled());
+  }
+
+  /**
+   * Constructs a parameterized CSV export facade with optional headers and an ISO date column.
+   *
+   * @param streamGenerator Strategy to generate output streams per replicate
+   * @param serializeStrategy The strategy to use in serializing records before writing
+   * @param header Iterable over the header columns to use for CSV output or empty if the header
+   *     should be inferred from the first record
+   * @param timeColumn The ISO date column to add before step, disabled for count-mode simulations
+   */
+  public ParameterizedCsvExportFacade(
+      ParameterizedOutputStreamGenerator streamGenerator,
+      MapExportSerializeStrategy serializeStrategy,
+      Optional<Iterable<String>> header,
+      IsoTimeExportColumn timeColumn) {
     this.streamGenerator = streamGenerator;
     this.serializeStrategy = serializeStrategy;
-    this.header = Optional.of(header);
-    this.innerWriter = new InnerWriter(
-        streamGenerator, serializeStrategy, Optional.of(header));
+    this.header = header;
+    this.innerWriter = new InnerWriter(streamGenerator, serializeStrategy, header, timeColumn);
     this.queueService = CompatibilityLayerKeeper.get().createQueueService(innerWriter);
   }
 
@@ -210,6 +223,7 @@ public class ParameterizedCsvExportFacade implements ExportFacade {
     private final Optional<Iterable<String>> header;
     private final Map<StreamReference, OutputStream> outputStreams;
     private final Map<StreamReference, CsvWriteStrategy> writeStrategies;
+    private final IsoTimeExportColumn timeColumn;
 
     /**
      * Build InnerWriter for managing the writing of serialized records to CSV streams.
@@ -217,13 +231,16 @@ public class ParameterizedCsvExportFacade implements ExportFacade {
      * @param streamGenerator Strategy to use in generating paths for new output files
      * @param serializeStrategy Strategy to use for serializing entity data
      * @param header Optional header columns for CSV output
+     * @param timeColumn ISO date column to add before step, disabled for count-mode simulations
      */
     public InnerWriter(ParameterizedOutputStreamGenerator streamGenerator,
                        MapExportSerializeStrategy serializeStrategy,
-                       Optional<Iterable<String>> header) {
+                       Optional<Iterable<String>> header,
+                       IsoTimeExportColumn timeColumn) {
       this.streamGenerator = streamGenerator;
       this.serializeStrategy = serializeStrategy;
       this.header = header;
+      this.timeColumn = timeColumn;
       this.outputStreams = new HashMap<>();
       this.writeStrategies = new HashMap<>();
     }
@@ -273,6 +290,9 @@ public class ParameterizedCsvExportFacade implements ExportFacade {
 
         // Add all original data first
         original.entrySet().forEach(entry -> serialized.put(entry.getKey(), entry.getValue()));
+
+        // Add ISO date column before step if the simulation uses the ISO clock
+        timeColumn.addTo(serialized, step);
 
         // Add step column (before replicate to match consolidated CSV behavior)
         serialized.put("step", Long.toString(step));

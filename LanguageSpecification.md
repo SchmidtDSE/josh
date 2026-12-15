@@ -466,6 +466,7 @@ Available meta variables include:
 
 - **meta.stepCount**: The current simulation time step (0-based)
 - **meta.year**: The current simulation year (if temporal mapping is configured)
+- **meta.time**: The current ISO-8601 date string when the simulation opts into the ISO clock with `time.type = "ISO"`, `time.low`, `time.high`, and `time.interval`
 
 These are the meta variables available by default, but any values defined on the simulation entity can also be accessed via `meta`. For example, if the simulation defines `constraints.maxOccupants`, it can be accessed as `meta.constraints.maxOccupants`.
 
@@ -1069,6 +1070,8 @@ end simulation
 ```
 
 The `{replicate}` placeholder will be replaced with the replicate number when running multiple simulation replicates.
+
+In addition to the exported attributes, each row gets `step` and `replicate` columns automatically. Simulations using the ISO clock (`time.type = "ISO"`) also get a `time` column holding the ISO-8601 date for that row's step (the value of `meta.time`), placed just before `step`. If the model already exports `export.time`, that value is kept instead. Count-mode simulations do not get this column, and NetCDF and GeoTIFF exports do not include it.
 
 Export values can also be provided to memory to be shown in the IDE by using the `memory://` protocol:
 

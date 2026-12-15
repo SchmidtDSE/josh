@@ -147,6 +147,20 @@ public interface EngineBridge {
   }
 
   /**
+   * Gets the ISO calendar coordinate for a timestep of an ISO-mode simulation.
+   *
+   * <p>Unlike {@link #getCurrentIsoTime()}, this does not depend on the bridge's current position
+   * so it may be used to label output for steps already completed, including from export writer
+   * threads.</p>
+   *
+   * @param timestep The timestep as reported by {@link #getCurrentTimestep()} when it was current.
+   * @return Optional ISO-8601 date; empty for count-mode simulations.
+   */
+  default Optional<LocalDate> getIsoTimeAt(long timestep) {
+    return Optional.empty();
+  }
+
+  /**
    * Get the replicate being modified by this EngineBridge.
    *
    * @return Replicate being manipulated by this bridge.
