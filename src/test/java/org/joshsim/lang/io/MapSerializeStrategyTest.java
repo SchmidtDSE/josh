@@ -264,5 +264,44 @@ class MapSerializeStrategyTest {
       Map<String, String> result = strategy.getRecord(entity);
       assertEquals("1.00", result.get("val"));
     }
+
+    @Test
+    void testSmallScientificNotationKeepsExponent() {
+      MapSerializeStrategy strategy = new MapSerializeStrategy();
+
+      Entity entity = Mockito.mock(Entity.class);
+      EngineValue value = Mockito.mock(EngineValue.class);
+      when(value.getAsString()).thenReturn("3.3333333333333335E-5");
+      when(entity.getAttributeNames()).thenReturn(Set.of("export.val"));
+      when(entity.getAttributeValue("export.val")).thenReturn(Optional.of(value));
+      when(entity.getGeometry()).thenReturn(Optional.empty());
+
+      Map<String, String> result = strategy.getRecord(entity);
+      assertEquals("3.3333333333E-5", result.get("val"));
+    }
+
+    @Test
+    void testLargeScientificNotationKeepsExponent() {
+      MapSerializeStrategy strategy = new MapSerializeStrategy();
+      assertEquals("6.6666666666E7", strategy.formatNumeric("6.6666666666666664E7"));
+    }
+
+    @Test
+    void testLowercaseExponentKept() {
+      MapSerializeStrategy strategy = new MapSerializeStrategy(2);
+      assertEquals("-1.23e-12", strategy.formatNumeric("-1.23456e-12"));
+    }
+
+    @Test
+    void testScientificNotationWithinPrecisionUnchanged() {
+      MapSerializeStrategy strategy = new MapSerializeStrategy();
+      assertEquals("1.2345E-4", strategy.formatNumeric("1.2345E-4"));
+    }
+
+    @Test
+    void testNonNumericDottedStringUnchanged() {
+      MapSerializeStrategy strategy = new MapSerializeStrategy(2);
+      assertEquals("outputs.summary_table", strategy.formatNumeric("outputs.summary_table"));
+    }
   }
 }
