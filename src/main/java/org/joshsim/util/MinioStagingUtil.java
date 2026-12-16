@@ -53,6 +53,11 @@ public class MinioStagingUtil {
           || relativePath.endsWith("/" + MinioHandler.STAGED_SENTINEL_FILENAME)) {
         continue;
       }
+      // Completion markers from earlier replicates share the prefix but are not inputs.
+      String markerDir = MinioHandler.REPLICATE_MARKER_DIRNAME + "/";
+      if (relativePath.startsWith(markerDir) || relativePath.contains("/" + markerDir)) {
+        continue;
+      }
       File destination = new File(outputDir, relativePath);
 
       File parentDir = destination.getParentFile();

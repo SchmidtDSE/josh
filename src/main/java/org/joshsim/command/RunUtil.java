@@ -37,6 +37,7 @@ import org.joshsim.lang.interpret.TimedRecursiveValueResolverFactory;
 import org.joshsim.lang.interpret.ValueResolverFactory;
 import org.joshsim.lang.io.InputGetterStrategy;
 import org.joshsim.lang.io.InputOutputLayer;
+import org.joshsim.lang.io.JvmExportFacadeFactory;
 import org.joshsim.lang.io.JvmInputOutputLayerBuilder;
 import org.joshsim.lang.io.JvmMappedInputGetter;
 import org.joshsim.lang.io.JvmWorkingDirInputGetter;
@@ -52,6 +53,8 @@ import org.joshsim.util.MinioOptions;
 import org.joshsim.util.OutputOptions;
 import org.joshsim.util.ProgressCalculator;
 import org.joshsim.util.ProgressUpdate;
+import org.joshsim.util.ReplicateMarker;
+import org.joshsim.util.ReplicateMarkerWriter;
 import org.joshsim.util.ReplicateSelection;
 import org.joshsim.util.SharedRandom;
 import org.joshsim.util.SimulationMetadata;
@@ -97,6 +100,7 @@ public final class RunUtil {
     private final String[] dataFiles;
     private final Map<String, String> customParameters;
     private final MinioOptions minioOptions;
+    private final Optional<ReplicateMarkerWriter> completionMarkers;
 
     private RunOptions(Builder builder) {
       this.scriptFile = builder.scriptFile;
@@ -115,6 +119,7 @@ public final class RunUtil {
       this.dataFiles = builder.dataFiles;
       this.customParameters = builder.customParameters;
       this.minioOptions = builder.minioOptions;
+      this.completionMarkers = builder.completionMarkers;
     }
 
     /**
@@ -148,6 +153,7 @@ public final class RunUtil {
       private String[] dataFiles = new String[0];
       private Map<String, String> customParameters = new HashMap<>();
       private MinioOptions minioOptions = new MinioOptions();
+      private Optional<ReplicateMarkerWriter> completionMarkers = Optional.empty();
 
       private Builder(File scriptFile, String simulation) {
         this.scriptFile = scriptFile;
@@ -318,6 +324,19 @@ public final class RunUtil {
       }
 
       /**
+       * Sets the writer for per-replicate completion markers, or empty to write none (default
+       * empty). When present, every replicate the run is responsible for gets a {@code complete}
+       * marker once its exports are joined, or an {@code error} marker if the run fails first.
+       *
+       * @param value the marker writer, or empty
+       * @return this builder
+       */
+      public Builder completionMarkers(Optional<ReplicateMarkerWriter> value) {
+        this.completionMarkers = value;
+        return this;
+      }
+
+      /**
        * Builds the immutable {@link RunOptions}.
        *
        * @return a new {@link RunOptions}
@@ -410,11 +429,63 @@ public final class RunUtil {
    * the simulation engine are allowed to propagate; the random-number generator state is always
    * cleared on exit.</p>
    *
+   * <p>When {@link RunOptions.Builder#completionMarkers} is set, a {@code complete} marker is
+   * written for each replicate once its exports are joined. If the run fails, by returning an
+   * unsuccessful result or by throwing, every replicate not yet marked complete gets an
+   * {@code error} marker carrying the failure message before the result is returned or the
+   * exception rethrown.</p>
+   *
    * @param opts   the run configuration
    * @param output the output sink for diagnostic and progress messages
    * @return a {@link RunResult} describing the outcome
    */
   public static RunResult run(RunOptions opts, OutputOptions output) {
+    opts.completionMarkers.ifPresent(markers -> markers.plan(plannedReplicateIndices(opts)));
+
+    RunResult result;
+    try {
+      result = runSeeded(opts, output);
+    } catch (RuntimeException | Error e) {
+      opts.completionMarkers.ifPresent(markers -> markers.failUnfinished(
+          ReplicateMarker.Reason.FAILED, e.toString()));
+      throw e;
+    }
+
+    if (!result.isSuccess()) {
+      opts.completionMarkers.ifPresent(markers -> markers.failUnfinished(
+          ReplicateMarker.Reason.FAILED, result.getMessage()));
+    }
+    return result;
+  }
+
+  /**
+   * Resolves the absolute replicate indices every job combination runs: a single
+   * {@code --replicate-index}, an explicit {@code --replicate-indices} list, or the
+   * {@code [start, start+count)} range.
+   */
+  private static List<Integer> plannedReplicateIndices(RunOptions opts) {
+    if (opts.replicateIndex != null) {
+      return List.of(opts.replicateIndex);
+    }
+    return ReplicateSelection.resolve(opts.replicateIndices, opts.replicateStart,
+        resolveEffectiveReplicates(opts));
+  }
+
+  /**
+   * Resolves how many replicates each job runs: one for a single {@code --replicate-index}, the
+   * list size for {@code --replicate-indices}, or the {@code --replicates} count.
+   */
+  private static int resolveEffectiveReplicates(RunOptions opts) {
+    if (opts.replicateIndex != null) {
+      return 1;
+    } else if (opts.replicateIndices.isPresent()) {
+      return opts.replicateIndices.get().size();
+    } else {
+      return opts.replicates;
+    }
+  }
+
+  private static RunResult runSeeded(RunOptions opts, OutputOptions output) {
     boolean serialPatches = opts.serialPatches;
 
     // Initialize shared random with seed for reproducibility.
@@ -444,16 +515,7 @@ public final class RunUtil {
       boolean serialPatches) {
     final EngineGeometryFactory geometryFactory = new GridGeometryFactory();
 
-    // Resolve how many replicates each job runs: a single --replicate-index, an explicit
-    // --replicate-indices list, or the --replicates count.
-    int effectiveReplicates;
-    if (opts.replicateIndex != null) {
-      effectiveReplicates = 1;
-    } else if (opts.replicateIndices.isPresent()) {
-      effectiveReplicates = opts.replicateIndices.get().size();
-    } else {
-      effectiveReplicates = opts.replicates;
-    }
+    int effectiveReplicates = resolveEffectiveReplicates(opts);
 
     List<JoshJob> jobs = buildJobs(opts, effectiveReplicates);
     reportPlannedRun(opts, jobs, effectiveReplicates, output);
@@ -657,6 +719,9 @@ public final class RunUtil {
             opts.replicateStart, currentJob.getReplicates());
       }
 
+      // A replicate is only complete once every job combination has produced it.
+      boolean lastJob = jobIndex == jobs.size() - 1;
+
       for (int effectiveReplicate : replicateIndices) {
         totalReplicateCount++;
 
@@ -664,10 +729,19 @@ public final class RunUtil {
           progressCalculator.resetForNextReplicate(totalReplicateCount);
         }
 
-        runReplicate(currentJob, effectiveReplicate, totalReplicateCount > 1,
-            valueFactory, geometryFactory, inputStrategy, spatialInfo, program, opts.simulation,
-            progressCalculator, opts.outputSteps, serialPatches,
+        opts.completionMarkers.ifPresent(markers -> markers.begin(effectiveReplicate));
+
+        List<String> exports = runReplicate(currentJob, effectiveReplicate,
+            totalReplicateCount > 1, valueFactory, geometryFactory, inputStrategy, spatialInfo,
+            program, opts.simulation, progressCalculator, opts.outputSteps, serialPatches,
             opts.minioOptions, opts.csvPrecision, output, lastStep);
+
+        opts.completionMarkers.ifPresent(markers -> {
+          markers.addExports(effectiveReplicate, exports);
+          if (lastJob) {
+            markers.complete(effectiveReplicate);
+          }
+        });
 
         ProgressUpdate completion = progressCalculator.updateReplicateCompleted(
             totalReplicateCount);
@@ -708,7 +782,13 @@ public final class RunUtil {
     }
   }
 
-  private static void runReplicate(JoshJob currentJob, int currentReplicate, boolean appendMode,
+  /**
+   * Runs one replicate of one job combination to completion, including joining its exports.
+   *
+   * @return the URIs of the export targets the replicate wrote
+   */
+  private static List<String> runReplicate(JoshJob currentJob, int currentReplicate,
+      boolean appendMode,
       ValueSupportFactory valueFactory, EngineGeometryFactory geometryFactory,
       InputGetterStrategy inputStrategy, GridSpatialInfo spatialInfo, JoshProgram program,
       String simulation, ProgressCalculator progressCalculator,
@@ -738,6 +818,11 @@ public final class RunUtil {
         parsedOutputSteps,
         SimulationWarningReporter.forOutput(output)
     );
+
+    if (inputOutputLayer.getExportFacadeFactory() instanceof JvmExportFacadeFactory jvmFactory) {
+      return jvmFactory.getExportTargets();
+    }
+    return List.of();
   }
 
   /**

@@ -2,6 +2,8 @@ package org.joshsim.command;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
@@ -9,6 +11,7 @@ import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.joshsim.util.JoshTestFixtures;
+import org.joshsim.util.MinioOptions;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -379,6 +382,41 @@ class RunCommandReplicatesTest {
     assertTrue(output.contains("NonExistentSimulation")
         || output.contains("not found") || output.contains("simulation"),
         "Should print error message about missing simulation");
+  }
+
+  @Test
+  void testCompletionMarkerPrefixRequiresMinio(@TempDir Path tempDir) throws Exception {
+    Path joshFile = tempDir.resolve("test.josh");
+    Files.writeString(joshFile, JoshTestFixtures.MINIMAL_SIMULATION_NO_EXPORT);
+    MinioOptions noMinio = mock(MinioOptions.class);
+    when(noMinio.isMinioOutput()).thenReturn(false);
+
+    setupBasicFields(runCommand, joshFile);
+    setFieldValue(runCommand, "simulation", "TestSim");
+    setFieldValue(runCommand, "minioOptions", noMinio);
+    setFieldValue(runCommand, "completionMarkerPrefix", "batch-jobs/abc/inputs/");
+    setFieldValue(runCommand, "jobId", "job-1");
+
+    Integer result = runCommand.call();
+
+    assertEquals(1, result, "Markers without MinIO should fail before running");
+  }
+
+  @Test
+  void testCompletionMarkerPrefixRequiresJobId(@TempDir Path tempDir) throws Exception {
+    Path joshFile = tempDir.resolve("test.josh");
+    Files.writeString(joshFile, JoshTestFixtures.MINIMAL_SIMULATION_NO_EXPORT);
+    MinioOptions minio = mock(MinioOptions.class);
+    when(minio.isMinioOutput()).thenReturn(true);
+
+    setupBasicFields(runCommand, joshFile);
+    setFieldValue(runCommand, "simulation", "TestSim");
+    setFieldValue(runCommand, "minioOptions", minio);
+    setFieldValue(runCommand, "completionMarkerPrefix", "batch-jobs/abc/inputs/");
+
+    Integer result = runCommand.call();
+
+    assertEquals(1, result, "Markers without --job-id should fail before running");
   }
 
   /**

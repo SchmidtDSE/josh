@@ -190,6 +190,25 @@ jobs:
             exit 1
           fi
 
+          # Verify each replicate wrote a completion marker beside the staged inputs, at
+          # .josh-replicates/<jobId>/<replicate>.complete.json (one dispatch used this prefix, so one jobId)
+          MARKER_ROOT=local/josh-test-bucket/batch-jobs/k8s-e2e/inputs/.josh-replicates/
+          MARKER_KEYS=$(kubectl exec $MINIO_POD -- mc --config-dir /tmp/.mc ls --recursive $MARKER_ROOT | awk '{print $NF}')
+          echo "Completion markers: $MARKER_KEYS"
+          for IDX in 0 1; do
+            KEY=$(echo "$MARKER_KEYS" | grep "/$IDX.complete.json$" || true)
+            if [ -z "$KEY" ]; then
+              echo "Complete marker for replicate $IDX missing"
+              exit 1
+            fi
+            MARKER=$(kubectl exec $MINIO_POD -- mc --config-dir /tmp/.mc cat "$MARKER_ROOT$KEY")
+            echo "Replicate $IDX marker: $MARKER"
+            if ! echo "$MARKER" | grep -q '"status":"complete"'; then
+              echo "Completion marker for replicate $IDX is not complete"
+              exit 1
+            fi
+          done
+
       - name: Test failure detection - bad image
         env:
           MINIO_ENDPOINT: http://localhost:9000

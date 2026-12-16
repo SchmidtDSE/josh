@@ -45,6 +45,7 @@ public class JvmExportFacadeFactory implements ExportFacadeFactory {
   private final boolean appendMode;
   private final String timestamp;
   private final int maxDecimalPlaces;
+  private final List<String> exportTargets = new ArrayList<>();
   private TemplateResult lastTemplateResult;
 
   /**
@@ -215,12 +216,27 @@ public class JvmExportFacadeFactory implements ExportFacadeFactory {
 
   @Override
   public ExportFacade build(ExportTarget target, Optional<Iterable<String>> header) {
-    return switch (target.getFileType()) {
+    ExportFacade facade = switch (target.getFileType()) {
       case "csv" -> buildForCsv(target, header);
       case "nc" -> buildForNetcdf(target, header);
       case "tif", "tiff" -> buildForGeotiff(target, header);
       default -> throw new IllegalArgumentException("Not supported: " + target.getFileType());
     };
+    exportTargets.add(target.toUri());
+    return facade;
+  }
+
+  /**
+   * Lists the target of every export facade this factory has built, in build order.
+   *
+   * <p>Holds one URI per configured export (meta, patch, entity) once a simulation has set up its
+   * exports. Debug outputs are not included. Paths are fully rendered except for per-step and
+   * per-variable placeholders, which remain as {@code __step__} and {@code __variable__}.</p>
+   *
+   * @return The export target URIs, such as {@code minio://bucket/run/out_0.csv}.
+   */
+  public List<String> getExportTargets() {
+    return List.copyOf(exportTargets);
   }
 
   @Override

@@ -151,11 +151,24 @@ sourceSets {
     }
 }
 
+// Git commit the jar is built from, recorded as Implementation-Version so runtime output (e.g.
+// per-replicate completion markers) can say which build produced it. "unknown" outside a checkout.
+def joshBuildVersion = {
+  try {
+    def proc = ["git", "rev-parse", "--short=12", "HEAD"].execute(null, projectDir)
+    def sha = proc.text.trim()
+    return proc.waitFor() == 0 && sha ? sha : "unknown"
+  } catch (Exception ignored) {
+    return "unknown"
+  }
+}
+
 // Jar containing all dependencies required for production
 task fatJar(type: Jar) {
   manifest {
     attributes(
-      "Main-Class": "org.joshsim.JoshSimCommander"
+      "Main-Class": "org.joshsim.JoshSimCommander",
+      "Implementation-Version": joshBuildVersion()
     )
   }
   archiveBaseName = "joshsim"

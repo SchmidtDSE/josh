@@ -90,6 +90,24 @@ public class MinioStagingUtilTest {
   }
 
   @Test
+  void skipsReplicateCompletionMarkers() throws Exception {
+    when(minio.listObjects(anyString())).thenReturn(List.of(
+        "batch-jobs/foo/inputs/sim.josh",
+        "batch-jobs/foo/inputs/.josh-replicates/job-1/0.complete.json",
+        "batch-jobs/foo/inputs/.josh-replicates/job-1/1.error.json"
+    ));
+    stubDownload("batch-jobs/foo/inputs/sim.josh", "start simulation Main end simulation");
+
+    int downloaded = MinioStagingUtil.stageFromMinio(
+        minio, "batch-jobs/foo/inputs/", tempDir, output);
+
+    assertEquals(1, downloaded);
+    assertFalse(new File(tempDir, ".josh-replicates").exists());
+    verify(minio, never()).downloadFile(
+        eq("batch-jobs/foo/inputs/.josh-replicates/job-1/0.complete.json"), any(File.class));
+  }
+
+  @Test
   void throwsWhenPrefixContainsOnlySentinel() throws Exception {
     when(minio.listObjects(anyString())).thenReturn(List.of(
         "batch-jobs/foo/inputs/.josh-staged.json"
