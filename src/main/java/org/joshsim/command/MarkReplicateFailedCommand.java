@@ -105,8 +105,9 @@ public class MarkReplicateFailedCommand implements Callable<Integer> {
           replicate,
           jobId,
           ReplicateMarker.currentJoshVersion(),
+          ReplicateMarker.currentHost(),
           parseStartedAt(),
-          Instant.now(),
+          Optional.of(Instant.now()),
           List.of(),
           Optional.of(ReplicateMarker.Reason.fromJsonValue(reason)),
           Optional.ofNullable(message).filter(value -> !value.isBlank())

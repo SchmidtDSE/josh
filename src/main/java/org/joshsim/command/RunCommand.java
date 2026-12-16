@@ -154,10 +154,11 @@ public class RunCommand implements Callable<Integer> {
   @Option(
       names = "--completion-marker-prefix",
       description = "MinIO prefix under which to write a JSON completion marker per replicate at "
-                  + "<prefix>/.josh-replicates/<job-id>/<replicate>.<status>.json: 'complete' "
-                  + "once the replicate's exports are written, or 'error' if the run fails or "
-                  + "is terminated first. Requires --job-id and MinIO configuration. Marker "
-                  + "write failures are logged and do not fail the run."
+                  + "<prefix>/.josh-replicates/<job-id>/<replicate>.<status>.json: 'started' "
+                  + "when the replicate begins, 'complete' once its exports are written, or "
+                  + "'error' if the run fails or is terminated first. Requires --job-id and "
+                  + "MinIO configuration. Marker write failures are logged and do not fail the "
+                  + "run."
   )
   private String completionMarkerPrefix;
 

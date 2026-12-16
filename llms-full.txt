@@ -434,18 +434,18 @@ java -jar joshsim-fat.jar batchRemote Main --target=nautilus \
 ```
 
 #### Replicate completion markers
-Each replicate of a `batchRemote` job writes a small JSON marker to MinIO at `<minio-prefix>/.josh-replicates/<jobId>/<replicate>.<status>.json` (`3.complete.json`, `3.error.json`), so per-replicate progress stays readable after the K8s Job API has deleted the Job (`ttlSecondsAfterFinished`). The status is in the name, so listing `.josh-replicates/` is enough to see every replicate's state. Kubernetes pods write it via `run --completion-marker-prefix=$JOSH_MINIO_PREFIX --job-id=$JOSH_JOB_ID`, and the entrypoint writes it with `markReplicateFailed` when Java exits 3 or 137; HTTP targets write it from the server (under `batch-status/<jobId>/` if the request carries no `minioPrefix`). Markers are job-scoped because one staged prefix can serve many dispatches. `stageFromMinio` skips `.josh-replicates/`.
+Each replicate of a `batchRemote` job writes a small JSON marker to MinIO at `<minio-prefix>/.josh-replicates/<jobId>/<replicate>.<status>.json` (`3.started.json`, `3.complete.json`, `3.error.json`), so per-replicate progress stays readable after the K8s Job API has deleted the Job (`ttlSecondsAfterFinished`). The status is in the name, so listing `.josh-replicates/` is enough to see every replicate's state. Kubernetes pods write it via `run --completion-marker-prefix=$JOSH_MINIO_PREFIX --job-id=$JOSH_JOB_ID`, and the entrypoint writes it with `markReplicateFailed` when Java exits 3 or 137; HTTP targets write it from the server (under `batch-status/<jobId>/` if the request carries no `minioPrefix`). Markers are job-scoped because one staged prefix can serve many dispatches. `stageFromMinio` skips `.josh-replicates/`.
 
 ```json
 {"status":"complete","replicate":3,"jobId":"<uuid>","joshVersion":"<git sha>",
- "startedAt":"2026-12-14T10:00:00Z","completedAt":"2026-12-14T10:05:30Z",
- "exports":["minio://bucket/results/out_3.csv"]}
+ "host":"josh-<jobId>-3-x7k2p","startedAt":"2026-12-14T10:00:00Z",
+ "completedAt":"2026-12-14T10:05:30Z","exports":["minio://bucket/results/out_3.csv"]}
 ```
 
-- `status` is `complete` once the replicate's exports are written and closed, or `error` with `failedAt`, `reason` and `message` if it failed first. `startedAt` is omitted for a replicate that never started.
+- `status` is `started` when the replicate begins its simulation (fields `status` through `startedAt` only; it means an attempt began, not that it is running now, and a retry overwrites it), `complete` once the replicate's exports are written and closed, or `error` with `failedAt`, `reason` and `message` if it failed first. `startedAt` is omitted for a replicate that never started. `host` is `$HOSTNAME` (the pod name under Kubernetes), omitted when unset.
 - `reason` is one of `failed` (script or engine error), `terminated` (SIGTERM before finishing), `out_of_memory` (Java exited 3: heap exhausted) or `killed` (Java exited 137 while the entrypoint survived, almost always the kernel OOM killer).
-- Only `complete` is final: if both `<n>.complete.json` and `<n>.error.json` exist, a retry succeeded after a failed attempt. A missing marker means "not finished": still running, or the whole container was killed without reporting (a kernel OOM kill of the container, or SIGKILL after the grace period).
-- Batch pods run Java with `-XX:MaxRAMPercentage=75` and `-XX:+ExitOnOutOfMemoryError`, so running out of memory is usually a heap OOM that gets an `out_of_memory` marker rather than a container kill that leaves none.
+- Only `complete` is final: if both `<n>.complete.json` and `<n>.error.json` exist, a retry succeeded after a failed attempt. `started` with neither of the others means still running, or the whole container was killed without reporting (a kernel OOM kill of the container, or SIGKILL after the grace period). No marker means the replicate has not started its simulation. Markers are never deleted.
+- Batch pods (run and preprocess) run Java with `-XX:MaxRAMPercentage=75` and `-XX:+ExitOnOutOfMemoryError`, so running out of memory is usually a heap OOM that gets an `out_of_memory` marker rather than a container kill that leaves none.
 - Marker writes are best effort: a failed write is logged and never fails the run.
 
 #### `markReplicateFailed` - Record a failure the run could not report

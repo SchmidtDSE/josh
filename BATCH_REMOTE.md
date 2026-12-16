@@ -90,29 +90,34 @@ cascade. Without it the Job (and therefore the Secret) survives until deleted by
 ### Replicate completion markers
 
 Each replicate writes `<prefix>/.josh-replicates/<jobId>/<replicate>.<status>.json` to MinIO, where
-`<status>` is `complete` or `error`, so a dispatcher (joshpy) can tell done from not done on every
-target type, including after K8s has garbage-collected the Job under `ttlSecondsAfterFinished`.
+`<status>` is `started`, `complete` or `error`, so a dispatcher (joshpy) can tell done from not
+done on every target type, including after K8s has garbage-collected the Job under `ttlSecondsAfterFinished`.
 The status is in the object name so that one listing of `.josh-replicates/` gives every
 replicate's state without downloading any marker.
 
 | Target | Writer | `<prefix>` |
 |---|---|---|
 | K8s | `run --completion-marker-prefix=$JOSH_MINIO_PREFIX --job-id=$JOSH_JOB_ID` in `run-entrypoint.sh`; the entrypoint itself (via `markReplicateFailed`) when Java exits 3 or 137 | staged input prefix |
-| HTTP | `JoshSimBatchHandler`, after each replicate in the job | `minioPrefix`, or `batch-status/<jobId>/` when absent |
+| HTTP | `JoshSimBatchHandler`, as each replicate in the job starts and finishes | `minioPrefix`, or `batch-status/<jobId>/` when absent |
 
 Markers are scoped by `jobId` because a staged prefix is shared across dispatches (different
 simulations or `--custom-tag` values), which would otherwise overwrite each other's replicate 0.
 `stageFromMinio` skips `.josh-replicates/` so pods never download them as inputs.
 
 ```json
+{"status":"started","replicate":3,"jobId":"<uuid>","joshVersion":"<git sha>",
+ "host":"<pod name>","startedAt":"..."}
 {"status":"complete","replicate":3,"jobId":"<uuid>","joshVersion":"<git sha>",
- "startedAt":"...","completedAt":"...","exports":["minio://bucket/results/out_3.csv"]}
+ "host":"<pod name>","startedAt":"...","completedAt":"...",
+ "exports":["minio://bucket/results/out_3.csv"]}
 ```
 
-Field names follow `.josh-staged.json` and `status.json`: `status`, `startedAt`, then `completedAt`
-or `failedAt`, plus `reason` and `message` on failure. `joshVersion` is the `Implementation-Version`
-that `fatJar` stamps from `git rev-parse`. `exports` lists the replicate's export targets, with
-`__step__`/`__variable__` left in per-step GeoTIFF paths.
+Field names follow `.josh-staged.json` and `status.json`: `status`, `host`, `startedAt`, then
+`completedAt` or `failedAt`, plus `reason` and `message` on failure. `host` is `$HOSTNAME`, which
+Kubernetes sets to the pod name, and is omitted when unset. A `started` marker has only `status`
+through `startedAt`. `joshVersion` is the `Implementation-Version` that `fatJar` stamps from
+`git rev-parse`. `exports` lists the replicate's export targets, with `__step__`/`__variable__`
+left in per-step GeoTIFF paths.
 
 `reason` is a stable code; `message` is free text:
 
@@ -123,25 +128,31 @@ that `fatJar` stamps from `git rev-parse`. `exports` lists the replicate's expor
 | `out_of_memory` | entrypoint | Java exited 3: heap exhausted under `-XX:+ExitOnOutOfMemoryError` |
 | `killed` | entrypoint | Java exited 137 while the entrypoint survived: almost always the kernel OOM killer choosing Java |
 
-**Semantics.** `complete` is written only after `exportFacade.join()` returns, and a MinIO export
-object appears only when its stream closes, so `complete` means the outputs are in place. It is
-the only trustworthy state:
+**Semantics.** `started` is written when the replicate begins its simulation, after staging and
+parsing, with the same `startedAt` its finished marker will carry. It means an attempt began, never
+that one is running now; a retry overwrites it. `complete` is written only after
+`exportFacade.join()` returns, and a MinIO export object appears only when its stream closes, so
+`complete` means the outputs are in place. It is the only trustworthy state:
 
 - **`<n>.complete.json` exists:** done, even if `<n>.error.json` also exists. With `backoffLimit` > 0
   a failed attempt can be followed by a successful retry; the error file is left in place.
-- **Only `<n>.error.json`:** the latest attempts failed. Every replicate the process owned and had
+- **`<n>.error.json` without `complete`:** the latest attempts failed. Every replicate the process owned and had
   not completed gets one, including ones that never started (no `startedAt`).
-- **No marker:** the replicate has not finished. It is still running, or the whole container died
-  without reporting: a kernel OOM kill of the container (cgroup v2 kills every process in it, the
+- **`<n>.started.json` alone:** the replicate is still running, or its attempt died without
+  reporting: a kernel OOM kill of the container (cgroup v2 kills every process in it, the
   default from Kubernetes 1.28), or SIGKILL at the end of the termination grace period.
+- **No marker:** the replicate has not started, or died before its simulation began (staging,
+  parsing), or the `started` write failed.
 - **Write failures** are logged and never fail the replicate, so a MinIO blip can leave a completed
   replicate without its marker; treat that like "not finished" and re-run it.
+- **Markers are never deleted**, by Josh or by `stageFromMinio`.
 
-**Memory.** `run-entrypoint.sh` starts Java with `-XX:MaxRAMPercentage=75` (Java's default is 25% of
-the container limit) and `-XX:+ExitOnOutOfMemoryError`. With most of the limit given to the heap,
-running out of memory usually means a heap OOM (exit 3, recorded as `out_of_memory`) rather than a
-kernel kill of the whole container (no marker). Java runs as a child of the entrypoint shell, not via
-`exec`, so the shell can read its exit code; the shell forwards SIGTERM to Java so the shutdown hook
+**Memory.** Both entrypoints start the main Java process with `-XX:MaxRAMPercentage=75` (Java's
+default is 25% of the container limit) and `-XX:+ExitOnOutOfMemoryError`. With most of the limit
+given to the heap, running out of memory usually means a heap OOM (exit 3) rather than a kernel kill
+of the whole container. For `run`, exit 3 is recorded as `out_of_memory`; preprocessing writes no
+markers. In `run-entrypoint.sh` Java runs as a child of the shell, not via `exec`, so the shell can
+read its exit code; the shell forwards SIGTERM to Java so the shutdown hook
 still runs. The pod still exits with Java's code (3, 137, 143), so `pollBatch` reports as before.
 
 ### Server endpoints

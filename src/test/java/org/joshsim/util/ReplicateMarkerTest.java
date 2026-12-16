@@ -26,15 +26,37 @@ class ReplicateMarkerTest {
   private static final Instant END = Instant.parse("2026-12-14T10:05:30Z");
 
   @Test
-  void completeMarkerHasCompletedAtAndNoReasonOrMessage() {
-    ReplicateMarker marker = new ReplicateMarker(
-        ReplicateMarker.State.COMPLETE, 3, "job-1", "abc123",
-        Optional.of(START), END, List.of("minio://bucket/out_3.csv"), Optional.empty(),
-        Optional.empty());
+  void startedMarkerHasStartTimeAndHostOnly() {
+    ReplicateMarker marker = ReplicateMarker.started(3, "job-1", "abc123",
+        Optional.of("josh-job-1-3-x7k2p"), START);
 
     Map<String, Object> fields = marker.toJsonFields();
 
-    assertEquals(List.of("status", "replicate", "jobId", "joshVersion", "startedAt",
+    assertEquals(List.of("status", "replicate", "jobId", "joshVersion", "host", "startedAt"),
+        List.copyOf(fields.keySet()));
+    assertEquals("started", fields.get("status"));
+    assertEquals("josh-job-1-3-x7k2p", fields.get("host"));
+    assertEquals("2026-12-14T10:00:00Z", fields.get("startedAt"));
+  }
+
+  @Test
+  void startedMarkerOmitsUnknownHost() {
+    ReplicateMarker marker = ReplicateMarker.started(3, "job-1", "abc123", Optional.empty(),
+        START);
+
+    assertFalse(marker.toJsonFields().containsKey("host"));
+  }
+
+  @Test
+  void completeMarkerHasCompletedAtAndNoReasonOrMessage() {
+    ReplicateMarker marker = new ReplicateMarker(
+        ReplicateMarker.State.COMPLETE, 3, "job-1", "abc123", Optional.of("pod-3"),
+        Optional.of(START), Optional.of(END), List.of("minio://bucket/out_3.csv"),
+        Optional.empty(), Optional.empty());
+
+    Map<String, Object> fields = marker.toJsonFields();
+
+    assertEquals(List.of("status", "replicate", "jobId", "joshVersion", "host", "startedAt",
         "completedAt", "exports"), List.copyOf(fields.keySet()));
     assertEquals("complete", fields.get("status"));
     assertEquals(3, fields.get("replicate"));
@@ -48,9 +70,9 @@ class ReplicateMarkerTest {
   @Test
   void errorMarkerHasFailedAtReasonAndMessage() {
     ReplicateMarker marker = new ReplicateMarker(
-        ReplicateMarker.State.ERROR, 0, "job-1", "abc123",
-        Optional.of(START), END, List.of(), Optional.of(ReplicateMarker.Reason.OUT_OF_MEMORY),
-        Optional.of("boom"));
+        ReplicateMarker.State.ERROR, 0, "job-1", "abc123", Optional.empty(),
+        Optional.of(START), Optional.of(END), List.of(),
+        Optional.of(ReplicateMarker.Reason.OUT_OF_MEMORY), Optional.of("boom"));
 
     Map<String, Object> fields = marker.toJsonFields();
 
@@ -66,9 +88,9 @@ class ReplicateMarkerTest {
   @Test
   void omitsStartedAtWhenReplicateNeverStarted() {
     ReplicateMarker marker = new ReplicateMarker(
-        ReplicateMarker.State.ERROR, 1, "job-1", "abc123",
-        Optional.empty(), END, List.of(), Optional.of(ReplicateMarker.Reason.FAILED),
-        Optional.of("parse error"));
+        ReplicateMarker.State.ERROR, 1, "job-1", "abc123", Optional.empty(),
+        Optional.empty(), Optional.of(END), List.of(),
+        Optional.of(ReplicateMarker.Reason.FAILED), Optional.of("parse error"));
 
     Map<String, Object> fields = marker.toJsonFields();
 
@@ -80,16 +102,38 @@ class ReplicateMarkerTest {
   @Test
   void errorMarkerRequiresReason() {
     assertThrows(IllegalArgumentException.class, () -> new ReplicateMarker(
-        ReplicateMarker.State.ERROR, 1, "job-1", "abc123",
-        Optional.empty(), END, List.of(), Optional.empty(), Optional.of("no reason")));
+        ReplicateMarker.State.ERROR, 1, "job-1", "abc123", Optional.empty(),
+        Optional.empty(), Optional.of(END), List.of(), Optional.empty(),
+        Optional.of("no reason")));
   }
 
   @Test
   void completeMarkerRejectsReason() {
     assertThrows(IllegalArgumentException.class, () -> new ReplicateMarker(
-        ReplicateMarker.State.COMPLETE, 1, "job-1", "abc123",
-        Optional.empty(), END, List.of(), Optional.of(ReplicateMarker.Reason.FAILED),
+        ReplicateMarker.State.COMPLETE, 1, "job-1", "abc123", Optional.empty(),
+        Optional.empty(), Optional.of(END), List.of(),
+        Optional.of(ReplicateMarker.Reason.FAILED), Optional.empty()));
+  }
+
+  @Test
+  void finishedMarkerRequiresEndTime() {
+    assertThrows(IllegalArgumentException.class, () -> new ReplicateMarker(
+        ReplicateMarker.State.COMPLETE, 1, "job-1", "abc123", Optional.empty(),
+        Optional.of(START), Optional.empty(), List.of(), Optional.empty(), Optional.empty()));
+  }
+
+  @Test
+  void startedMarkerRejectsEndTimeAndExports() {
+    assertThrows(IllegalArgumentException.class, () -> new ReplicateMarker(
+        ReplicateMarker.State.STARTED, 1, "job-1", "abc123", Optional.empty(),
+        Optional.of(START), Optional.of(END), List.of(), Optional.empty(), Optional.empty()));
+    assertThrows(IllegalArgumentException.class, () -> new ReplicateMarker(
+        ReplicateMarker.State.STARTED, 1, "job-1", "abc123", Optional.empty(),
+        Optional.of(START), Optional.empty(), List.of("a.csv"), Optional.empty(),
         Optional.empty()));
+    assertThrows(IllegalArgumentException.class, () -> new ReplicateMarker(
+        ReplicateMarker.State.STARTED, 1, "job-1", "abc123", Optional.empty(),
+        Optional.empty(), Optional.empty(), List.of(), Optional.empty(), Optional.empty()));
   }
 
   @Test

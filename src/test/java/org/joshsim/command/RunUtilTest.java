@@ -138,7 +138,8 @@ class RunUtilTest {
   }
 
   /**
-   * With completion markers enabled, each replicate gets a complete marker listing its export.
+   * With completion markers enabled, each replicate gets a started marker, then a complete marker
+   * listing its export.
    */
   @Test
   void completionMarkersWrittenPerReplicateOnSuccess() throws Exception {
@@ -154,11 +155,16 @@ class RunUtilTest {
         .build(), new OutputOptions());
 
     assertTrue(result.isSuccess(), "Run should succeed: " + result.getMessage());
-    List<ReplicateMarker> markers = capturedMarkers(minio, 2);
+    List<ReplicateMarker> markers = capturedMarkers(minio, 4);
     for (int replicate = 0; replicate < 2; replicate++) {
-      ReplicateMarker marker = markers.get(replicate);
+      ReplicateMarker started = markers.get(2 * replicate);
+      assertEquals(replicate, started.replicate());
+      assertEquals(ReplicateMarker.State.STARTED, started.state());
+
+      ReplicateMarker marker = markers.get(2 * replicate + 1);
       assertEquals(replicate, marker.replicate());
       assertEquals(ReplicateMarker.State.COMPLETE, marker.state());
+      assertEquals(started.startedAt(), marker.startedAt());
       assertEquals("job-1", marker.jobId());
       assertTrue(marker.startedAt().isPresent());
       assertEquals(1, marker.exports().size());
@@ -206,7 +212,9 @@ class RunUtilTest {
         .build();
     assertThrows(RuntimeException.class, () -> RunUtil.run(options, new OutputOptions()));
 
-    ReplicateMarker marker = capturedMarkers(minio, 1).get(0);
+    List<ReplicateMarker> markers = capturedMarkers(minio, 2);
+    assertEquals(ReplicateMarker.State.STARTED, markers.get(0).state());
+    ReplicateMarker marker = markers.get(1);
     assertEquals(0, marker.replicate());
     assertEquals(ReplicateMarker.State.ERROR, marker.state());
     assertTrue(marker.startedAt().isPresent());

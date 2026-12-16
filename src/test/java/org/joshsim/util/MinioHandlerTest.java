@@ -537,15 +537,18 @@ public class MinioHandlerTest {
     assertEquals("batch-jobs/foo/inputs/.josh-replicates/job-1/4.error.json",
         MinioHandler.replicateMarkerPath("batch-jobs/foo/inputs/", "job-1", 4,
             ReplicateMarker.State.ERROR));
+    assertEquals("batch-jobs/foo/inputs/.josh-replicates/job-1/4.started.json",
+        MinioHandler.replicateMarkerPath("batch-jobs/foo/inputs", "job-1", 4,
+            ReplicateMarker.State.STARTED));
   }
 
   @Test
   void writeReplicateMarker_writesJsonToMarkerPath() throws Exception {
     MinioHandler handler = createHandler();
     ReplicateMarker marker = new ReplicateMarker(
-        ReplicateMarker.State.COMPLETE, 4, "job-1", "abc123",
+        ReplicateMarker.State.COMPLETE, 4, "job-1", "abc123", Optional.of("pod-4"),
         Optional.of(Instant.parse("2026-12-14T10:00:00Z")),
-        Instant.parse("2026-12-14T10:01:00Z"),
+        Optional.of(Instant.parse("2026-12-14T10:01:00Z")),
         List.of("minio://bucket/out_4.csv"), Optional.empty(), Optional.empty());
     ArgumentCaptor<PutObjectArgs> captor = ArgumentCaptor.forClass(PutObjectArgs.class);
     StringBuilder body = new StringBuilder();
@@ -561,7 +564,7 @@ public class MinioHandlerTest {
         captor.getValue().object());
     assertEquals("application/json", captor.getValue().contentType());
     assertEquals("{\"status\":\"complete\",\"replicate\":4,\"jobId\":\"job-1\","
-        + "\"joshVersion\":\"abc123\",\"startedAt\":\"2026-12-14T10:00:00Z\","
+        + "\"joshVersion\":\"abc123\",\"host\":\"pod-4\",\"startedAt\":\"2026-12-14T10:00:00Z\","
         + "\"completedAt\":\"2026-12-14T10:01:00Z\","
         + "\"exports\":[\"minio://bucket/out_4.csv\"]}", body.toString());
   }
@@ -572,8 +575,8 @@ public class MinioHandlerTest {
     when(minioClient.putObject(any(PutObjectArgs.class)))
         .thenThrow(new RuntimeException("network down"));
     ReplicateMarker marker = new ReplicateMarker(
-        ReplicateMarker.State.ERROR, 0, "job-1", "abc123", Optional.empty(),
-        Instant.now(), List.of(), Optional.of(ReplicateMarker.Reason.FAILED),
+        ReplicateMarker.State.ERROR, 0, "job-1", "abc123", Optional.empty(), Optional.empty(),
+        Optional.of(Instant.now()), List.of(), Optional.of(ReplicateMarker.Reason.FAILED),
         Optional.of("boom"));
 
     IOException thrown = assertThrows(IOException.class,

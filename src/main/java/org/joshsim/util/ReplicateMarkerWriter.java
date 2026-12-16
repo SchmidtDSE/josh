@@ -1,5 +1,5 @@
 /**
- * Writes per-replicate completion markers to MinIO.
+ * Writes per-replicate markers to MinIO.
  *
  * @license BSD-3-Clause
  */
@@ -16,20 +16,22 @@ import java.util.concurrent.Callable;
 
 /**
  * Tracks the replicates a process owns and writes a {@link ReplicateMarker} for each one as it
- * completes or fails.
+ * starts, completes, or fails.
  *
  * <p>Markers land at {@code <prefix>/.josh-replicates/<jobId>/<replicate>.<status>.json} via
  * {@link MinioHandler#writeReplicateMarker}. Writing a marker is best effort: a failure is logged
  * through {@link OutputOptions#printError} and never propagates, so a marker problem cannot fail an
- * otherwise successful replicate. The MinIO handler is created lazily on the first write, after the
- * replicate's work is done, and creation is retried on each write until it succeeds.</p>
+ * otherwise successful replicate. The MinIO handler is created lazily on the first write (the
+ * first replicate's {@code started} marker), and creation is retried on each write until it
+ * succeeds.</p>
  *
  * <p>Lifecycle: {@link #plan} registers the replicates a run will produce, {@link #begin} stamps
- * the start time, {@link #addExports} accumulates export targets (once per grid-search job
- * combination), and {@link #complete} or {@link #fail} writes the marker and forgets the
- * replicate. {@link #failUnfinished} reports everything still outstanding when the run gives up.
- * Every method is synchronized, including the marker writes themselves, so the optional
- * termination hook cannot interleave with a write in progress.</p>
+ * the start time and writes a {@code started} marker, {@link #addExports} accumulates export
+ * targets (once per grid-search job combination), and {@link #complete} or {@link #fail} writes
+ * the finished marker and forgets the replicate. {@link #failUnfinished} reports everything
+ * still outstanding when the run gives up. Every method is synchronized, including the marker
+ * writes themselves, so the optional termination hook cannot interleave with a write in
+ * progress.</p>
  */
 public class ReplicateMarkerWriter {
 
@@ -42,6 +44,7 @@ public class ReplicateMarkerWriter {
   private final String jobId;
   private final OutputOptions output;
   private final String joshVersion;
+  private final Optional<String> host;
   private final Map<Integer, Unfinished> unfinished = new LinkedHashMap<>();
 
   private MinioHandler handler;
@@ -63,6 +66,7 @@ public class ReplicateMarkerWriter {
     this.jobId = jobId;
     this.output = output;
     this.joshVersion = ReplicateMarker.currentJoshVersion();
+    this.host = ReplicateMarker.currentHost();
   }
 
   /**
@@ -102,17 +106,20 @@ public class ReplicateMarkerWriter {
   }
 
   /**
-   * Marks a replicate as started, recording its start time on the first call.
+   * Marks a replicate as started. The first call records the start time and writes a
+   * {@code started} marker.
    *
    * <p>Calling again for a replicate that has already begun (the next grid-search job
-   * combination) keeps the original start time.</p>
+   * combination) keeps the original start time and writes nothing.</p>
    *
    * @param replicate The replicate index.
    */
   public synchronized void begin(int replicate) {
     Unfinished state = unfinished.computeIfAbsent(replicate, key -> new Unfinished());
     if (state.startedAt.isEmpty()) {
-      state.startedAt = Optional.of(Instant.now());
+      Instant now = Instant.now();
+      state.startedAt = Optional.of(now);
+      write(ReplicateMarker.started(replicate, jobId, joshVersion, host, now));
     }
   }
 
@@ -210,8 +217,9 @@ public class ReplicateMarkerWriter {
         replicate,
         jobId,
         joshVersion,
+        host,
         tracked.startedAt,
-        Instant.now(),
+        Optional.of(Instant.now()),
         List.copyOf(tracked.exports),
         reason,
         message
@@ -226,7 +234,7 @@ public class ReplicateMarkerWriter {
       handler.writeReplicateMarker(prefix, marker);
     } catch (Exception e) {
       output.printError("Failed to write " + marker.state().jsonValue()
-          + " completion marker for replicate " + marker.replicate() + " of job " + jobId
+          + " marker for replicate " + marker.replicate() + " of job " + jobId
           + " under " + prefix + ": " + e.getMessage());
     }
   }
