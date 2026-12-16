@@ -6,10 +6,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.io.ByteArrayInputStream;
+import java.io.EOFException;
+import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.time.LocalDate;
 import java.time.Period;
+import java.util.Arrays;
 import java.util.Optional;
 import org.joshsim.engine.geometry.PatchBuilderExtents;
 import org.joshsim.engine.value.converter.Units;
@@ -294,5 +299,116 @@ class JshdUtilTest {
     DoublePrecomputedGrid loaded = JshdUtil.loadFromBytes(factory, buffer.array());
     assertTrue(loaded.getTimeAxis().isEmpty(),
         "v1 JSHD should load without temporal metadata");
+  }
+
+  @Test
+  void readHeaderStopsBeforeGridValues() throws IOException {
+    TimeAxis axis = TimeAxis.countRange(
+        "time", "year", BigDecimal.valueOf(2015), BigDecimal.valueOf(5), 3);
+    DoublePrecomputedGrid timedGrid = new DoublePrecomputedGrid(
+        factory, extents, minTimestep, maxTimestep, testUnits, new double[3][3][3],
+        Optional.of(axis));
+    ByteArrayInputStream stream = new ByteArrayInputStream(JshdUtil.serializeToBytes(timedGrid));
+
+    JshdHeader header = JshdUtil.readHeader(stream);
+
+    assertEquals(2, header.getVersion());
+    assertEquals(0L, header.getMinX());
+    assertEquals(2L, header.getMaxX());
+    assertEquals(0L, header.getMinY());
+    assertEquals(2L, header.getMaxY());
+    assertEquals(0L, header.getMinTimestep());
+    assertEquals(2L, header.getMaxTimestep());
+    assertEquals(3L, header.getWidth());
+    assertEquals(3L, header.getHeight());
+    assertEquals(testUnits, header.getUnits());
+    assertEquals(BigDecimal.valueOf(5), header.getTimeAxis().orElseThrow().getCountIncrement());
+    assertEquals(3 * 3 * 3 * Double.BYTES, stream.available(), "body should be left unread");
+  }
+
+  @Test
+  void readHeaderNeedsNoGridValues() throws IOException {
+    TimeAxis axis = TimeAxis.isoRange(
+        "time", LocalDate.parse("2026-01-01"), Period.parse("P1M"), 3);
+    DoublePrecomputedGrid timedGrid = new DoublePrecomputedGrid(
+        factory, extents, minTimestep, maxTimestep, testUnits, new double[3][3][3],
+        Optional.of(axis));
+    byte[] serialized = JshdUtil.serializeToBytes(timedGrid);
+    byte[] headerOnly = Arrays.copyOf(serialized, serialized.length - 3 * 3 * 3 * Double.BYTES);
+
+    JshdHeader header = JshdUtil.readHeader(new ByteArrayInputStream(headerOnly));
+
+    assertEquals(Period.parse("P1M"), header.getTimeAxis().orElseThrow().getIsoInterval());
+    assertThrows(BufferUnderflowException.class, () -> JshdUtil.loadFromBytes(factory, headerOnly));
+  }
+
+  @Test
+  void readHeaderOfV1HasNoTimeAxis() throws IOException {
+    byte[] unitsBytes = "meters".getBytes();
+    ByteBuffer buffer = ByteBuffer.allocate(Integer.BYTES + 6 * Long.BYTES + Integer.BYTES
+        + unitsBytes.length);
+    buffer.putInt(1);
+    buffer.putLong(0L);
+    buffer.putLong(4L);
+    buffer.putLong(0L);
+    buffer.putLong(1L);
+    buffer.putLong(3L);
+    buffer.putLong(7L);
+    buffer.putInt(unitsBytes.length);
+    buffer.put(unitsBytes);
+
+    JshdHeader header = JshdUtil.readHeader(new ByteArrayInputStream(buffer.array()));
+
+    assertEquals(1, header.getVersion());
+    assertEquals(5L, header.getWidth());
+    assertEquals(2L, header.getHeight());
+    assertEquals(3L, header.getMinTimestep());
+    assertEquals(7L, header.getMaxTimestep());
+    assertTrue(header.getTimeAxis().isEmpty());
+  }
+
+  @Test
+  void readHeaderRejectsUnsupportedVersion() {
+    byte[] bytes = ByteBuffer.allocate(Integer.BYTES).putInt(99).array();
+
+    IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+        () -> JshdUtil.readHeader(new ByteArrayInputStream(bytes)));
+    assertEquals("Unsupported JSHD version: 99", exception.getMessage());
+  }
+
+  @Test
+  void readHeaderRejectsTruncatedTemporalMetadata() {
+    TimeAxis axis = TimeAxis.countRange(
+        "time", "year", BigDecimal.valueOf(2015), BigDecimal.ONE, 3);
+    DoublePrecomputedGrid timedGrid = new DoublePrecomputedGrid(
+        factory, extents, minTimestep, maxTimestep, testUnits, new double[3][3][3],
+        Optional.of(axis));
+    byte[] serialized = JshdUtil.serializeToBytes(timedGrid);
+
+    // Cut within the coordinate name which follows the type and kind ints.
+    int headerPrefix = Integer.BYTES + 6 * Long.BYTES + Integer.BYTES + "meters".length() + 1
+        + 2 * Integer.BYTES + Integer.BYTES + 2;
+    byte[] truncated = Arrays.copyOf(serialized, headerPrefix);
+
+    assertThrows(IllegalArgumentException.class,
+        () -> JshdUtil.readHeader(new ByteArrayInputStream(truncated)));
+    assertThrows(IllegalArgumentException.class,
+        () -> JshdUtil.loadFromBytes(factory, truncated));
+  }
+
+  @Test
+  void readHeaderDescribesTruncatedBounds() {
+    byte[] bytes = ByteBuffer.allocate(Integer.BYTES + Long.BYTES).putInt(2).putLong(0L).array();
+
+    EOFException exception = assertThrows(EOFException.class,
+        () -> JshdUtil.readHeader(new ByteArrayInputStream(bytes)));
+    assertEquals("Input ended before the JSHD header was complete", exception.getMessage());
+  }
+
+  @Test
+  void loadFromBytesRejectsTruncatedHeader() {
+    byte[] bytes = ByteBuffer.allocate(Integer.BYTES + Long.BYTES).putInt(2).putLong(0L).array();
+
+    assertThrows(IllegalArgumentException.class, () -> JshdUtil.loadFromBytes(factory, bytes));
   }
 }

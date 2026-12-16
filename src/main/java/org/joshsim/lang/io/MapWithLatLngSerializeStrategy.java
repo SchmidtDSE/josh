@@ -26,6 +26,12 @@ import org.joshsim.lang.io.strategy.MapExportSerializeStrategy;
  */
 public class MapWithLatLngSerializeStrategy implements MapExportSerializeStrategy {
 
+  /** Column holding the longitude in degrees of an entity's geometry center. */
+  public static final String LONGITUDE_COLUMN = "position.longitude";
+
+  /** Column holding the latitude in degrees of an entity's geometry center. */
+  public static final String LATITUDE_COLUMN = "position.latitude";
+
   private final MapExportSerializeStrategy inner;
   private final PatchBuilderExtents extents;
   private final BigDecimal width;
@@ -117,8 +123,8 @@ public class MapWithLatLngSerializeStrategy implements MapExportSerializeStrateg
       BigDecimal longitude = finalPoint.getLongitude();
       BigDecimal latitude = finalPoint.getLatitude();
 
-      result.put("position.longitude", formatDecimal(longitude));
-      result.put("position.latitude", formatDecimal(latitude));
+      result.put(LONGITUDE_COLUMN, formatDecimal(longitude));
+      result.put(LATITUDE_COLUMN, formatDecimal(latitude));
     }
 
     return result;
