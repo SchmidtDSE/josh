@@ -50,6 +50,22 @@ public class SandboxExportFacadeFactory implements ExportFacadeFactory {
 
   @Override
   public ExportFacade build(ExportTarget target) {
+    return build(target, Optional.empty(), IsoTimeExportColumn.disabled());
+  }
+
+  @Override
+  public ExportFacade build(ExportTarget target, Iterable<String> header) {
+    return build(target);
+  }
+
+  @Override
+  public ExportFacade build(ExportTarget target, Optional<Iterable<String>> header) {
+    return build(target);
+  }
+
+  @Override
+  public ExportFacade build(ExportTarget target, Optional<Iterable<String>> header,
+        IsoTimeExportColumn timeColumn) {
     // Only validate target protocol/host if NOT allowing templates (WebAssembly mode)
     // Remote workers stream all output via callback, so target protocol doesn't matter
     if (!allowTemplates) {
@@ -66,17 +82,7 @@ public class SandboxExportFacadeFactory implements ExportFacadeFactory {
     // For WebAssembly, use just the path for backwards compatibility
     String name = allowTemplates ? target.toUri() : target.getPath();
 
-    return new MemoryExportFacade(() -> new RedirectOutputStream(callback), name);
-  }
-
-  @Override
-  public ExportFacade build(ExportTarget target, Iterable<String> header) {
-    return build(target);
-  }
-
-  @Override
-  public ExportFacade build(ExportTarget target, Optional<Iterable<String>> header) {
-    return build(target);
+    return new MemoryExportFacade(() -> new RedirectOutputStream(callback), name, timeColumn);
   }
 
   @Override

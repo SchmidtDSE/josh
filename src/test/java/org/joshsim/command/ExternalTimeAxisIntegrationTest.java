@@ -7,6 +7,7 @@
 package org.joshsim.command;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -88,6 +89,11 @@ public class ExternalTimeAxisIntegrationTest {
     RunResult parsed = parseCsv(csv);
     assertEquals(new TreeSet<>(List.of(2024L, 2025L, 2026L)), parsed.years);
     assertTrue(parsed.temperatures.stream().anyMatch(t -> t > 250.0));
+
+    // Count-mode output keeps its pre-ISO columns: no automatic time column.
+    List<String> header = readHeader(csv);
+    assertFalse(header.contains("time"), "count clock must not add a time column: " + header);
+    assertEquals(List.of("step", "replicate"), header.subList(header.size() - 2, header.size()));
   }
 
   @Test
@@ -138,6 +144,60 @@ public class ExternalTimeAxisIntegrationTest {
     // meta.year remains the legacy raw simulation timestep even when the ISO clock is enabled.
     assertEquals(new TreeSet<>(List.of(0L, 1L, 2L)), parsed.years);
     assertTrue(parsed.temperatures.stream().anyMatch(t -> t > 250.0));
+
+    // The model's own export.time is kept rather than duplicated by the automatic column.
+    List<String> header = readHeader(csv);
+    assertEquals(1, header.stream().filter("time"::equals).count(),
+        "time column must appear once: " + header);
+    assertEquals(List.of("2024-01-01", "2025-01-01", "2026-01-01"),
+        readColumn(csv, "time").stream().distinct().sorted().toList());
+  }
+
+  @Test
+  public void isoClock_addsTimeColumnBeforeStep() throws Exception {
+    Path outDir = Files.createDirectories(tempDir.resolve("iso_time_column_run"));
+    Path csvTarget = outDir.resolve("results_{replicate}.csv");
+    Path script = tempDir.resolve("iso_time_column.josh");
+    Files.writeString(script, """
+        start simulation Test
+          grid.size = 16000 m
+          grid.low = 36.73 degrees latitude, -119.52 degrees longitude
+          grid.high = 35.80 degrees latitude, -117.98 degrees longitude
+          grid.patch = "Default"
+
+          time.type = "ISO"
+          time.low = "2024-11-01"
+          time.high = "2025-02-01"
+          time.interval = "P1M"
+
+          exportFiles.patch = "file://%s"
+        end simulation
+
+        start patch Default
+          export.stepCount.step = meta.stepCount
+        end patch
+        """.formatted(csvTarget));
+
+    RunUtil.RunOptions runOptions = RunUtil.RunOptions.builder(script.toFile(), "Test")
+        .replicates(1)
+        .seed(Optional.of(42L))
+        .build();
+    RunUtil.RunResult result = RunUtil.run(runOptions, new OutputOptions());
+    assertTrue(result.isSuccess(), "run should succeed: " + result.getMessage());
+
+    Path csv = outDir.resolve("results_0.csv");
+    List<String> header = readHeader(csv);
+    assertEquals(List.of("time", "step", "replicate"),
+        header.subList(header.size() - 3, header.size()));
+
+    // Every row's date is the ISO clock's date for that row's step.
+    List<String> times = readColumn(csv, "time");
+    List<String> steps = readColumn(csv, "step");
+    List<String> expected = List.of("2024-11-01", "2024-12-01", "2025-01-01", "2025-02-01");
+    for (int i = 0; i < times.size(); i++) {
+      assertEquals(expected.get(Integer.parseInt(steps.get(i))), times.get(i));
+    }
+    assertEquals(expected, times.stream().distinct().sorted().toList());
   }
 
   @Test
@@ -242,6 +302,22 @@ public class ExternalTimeAxisIntegrationTest {
     List<Double> values = new ArrayList<>();
     for (int i = 1; i < lines.size(); i++) {
       values.add(Double.parseDouble(lines.get(i).split(",", -1)[columnIndex]));
+    }
+    return values;
+  }
+
+  private static List<String> readHeader(Path csv) throws Exception {
+    return List.of(Files.readAllLines(csv).get(0).split(",", -1));
+  }
+
+  private static List<String> readColumn(Path csv, String column) throws Exception {
+    List<String> lines = Files.readAllLines(csv);
+    int columnIndex = List.of(lines.get(0).split(",", -1)).indexOf(column);
+    assertTrue(columnIndex >= 0, "CSV must have " + column + " column");
+
+    List<String> values = new ArrayList<>();
+    for (int i = 1; i < lines.size(); i++) {
+      values.add(lines.get(i).split(",", -1)[columnIndex]);
     }
     return values;
   }
