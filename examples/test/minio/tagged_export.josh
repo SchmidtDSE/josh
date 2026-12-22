@@ -1,0 +1,20 @@
+start simulation MinioTaggedTest
+  # The export location comes entirely from --custom-tag, as joshpy passes it
+  grid.size = 100 m
+  grid.low = 0 degrees latitude, 0 degrees longitude
+  grid.high = 0.001 degrees latitude, 0.001 degrees longitude
+  steps.low = 0 count
+  steps.high = 5 count
+  exportFiles.patch = "{joshpy_prefix}/rep_{replicate}.csv"
+end simulation
+
+start patch Default
+  TestIndividual.init = create 10 count of TestIndividual
+
+  export.avgAge.step = mean(TestIndividual.age)
+end patch
+
+start organism TestIndividual
+  age.init = 0 count
+  age.step = prior.age + 1 count
+end organism

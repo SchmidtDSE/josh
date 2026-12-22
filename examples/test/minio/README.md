@@ -8,6 +8,7 @@ This directory contains `.josh` files for testing MinIO direct streaming functio
 - **`netcdf_export.josh`** - Tests NetCDF export to MinIO with multiple replicates
 - **`mixed_export.josh`** - Tests mixing MinIO and local file exports in same simulation
 - **`backpressure.josh`** - Tests queue backpressure with small queue and large dataset
+- **`tagged_export.josh`** - Tests an export path whose scheme and bucket come from `--custom-tag`
 
 ## Usage
 
