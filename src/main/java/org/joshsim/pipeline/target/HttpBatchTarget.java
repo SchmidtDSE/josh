@@ -76,8 +76,8 @@ public class HttpBatchTarget implements RemoteBatchTarget {
 
   @Override
   public void dispatch(String jobId, String minioPrefix, String simulation, int replicates,
-      Map<String, String> customTags, int replicateStart, List<Integer> replicateIndices)
-      throws Exception {
+      Map<String, String> customTags, int replicateStart, List<Integer> replicateIndices,
+      List<String> dataPrefixes) throws Exception {
     Map<String, String> formFields = new LinkedHashMap<>();
     formFields.put("apiKey", apiKey);
     formFields.put("jobId", jobId);
@@ -86,6 +86,9 @@ public class HttpBatchTarget implements RemoteBatchTarget {
     formFields.put("workDir", "/tmp/batch-" + jobId);
     formFields.put("stageFromMinio", "true");
     formFields.put("minioPrefix", minioPrefix);
+    if (!dataPrefixes.isEmpty()) {
+      formFields.put("dataPrefixes", BatchArgUtil.encodeDataPrefixes(dataPrefixes));
+    }
     if (customTags != null && !customTags.isEmpty()) {
       formFields.put("customTags", BatchArgUtil.encodeCustomTags(customTags));
     }

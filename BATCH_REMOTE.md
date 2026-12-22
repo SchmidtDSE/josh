@@ -104,6 +104,51 @@ so all three surfaces stay in step:
 
 Blank values stay off the wire, and omitting them all writes a timeless .jshd.
 
+### Shared data prefixes
+
+A run prefix normally holds everything the job reads, so every run that uses the same large
+`.jshd` / `.jshdz` needs its own copy. `batchRemote --data-prefix=<prefix>` (repeatable) stages one
+or more shared prefixes into the same work directory as `--minio-prefix`, so the run prefix only
+needs the `.josh` / `.jshc` files:
+
+```bash
+# Once: publish the shared data (writes its own .josh-staged.json)
+java -jar joshsim-fat.jar stageToMinio --input-dir=./data-v3/ --prefix=shared/data-v3/
+
+# Per run: stage just the script and config
+java -jar joshsim-fat.jar stageToMinio --input-dir=./run-a/ --prefix=batch-jobs/run-a/inputs/
+java -jar joshsim-fat.jar batchRemote Main --target=gke-prod \
+    --minio-prefix=batch-jobs/run-a/inputs/ --data-prefix=shared/data-v3/ --replicates=10
+```
+
+- **Layout.** Each prefix's objects land at their path relative to that prefix, exactly as a single
+  `--minio-prefix` would. `shared/data-v3/data/cover.jshd` becomes `data/cover.jshd` in the work
+  dir, so the `.josh` script's `external` paths are unchanged.
+- **Collisions are errors.** Every prefix is listed before anything is downloaded; if two prefixes
+  supply the same relative path, staging fails and names the path and both prefixes. Letting the
+  run prefix win would make a stale copy left in a run prefix silently shadow the shared data, and
+  the simulation would still finish, just on the wrong inputs. A run that genuinely needs
+  different data should point its `.josh` at a different path.
+- **Overlap is rejected before dispatch.** Prefixes may not repeat or nest (e.g.
+  `--data-prefix=sweeps/s1/` beside `--minio-prefix=sweeps/s1/jobs/abc/` would also download
+  every other job under the sweep).
+- **Sentinels.** The `.josh-staged.json` check applies to each data prefix just as to
+  `--minio-prefix`: warn if absent, fail if staging is in progress or errored, and with
+  `--require-prestaged` fail unless it reports `complete`.
+- **Empty data prefixes fail.** A data prefix with no objects (usually a typo) fails staging rather
+  than running without its data.
+
+| Transport | Encoding |
+|---|---|
+| CLI | `--data-prefix=shared/data-v3/` (repeatable) |
+| HTTP form (`/runBatch`) | `dataPrefixes`, newline-delimited; requires `stageFromMinio=true` |
+| K8s pod env | `JOSH_DATA_PREFIXES`, newline-delimited |
+| Worker | one `stageFromMinio --prefix=...` call with every data prefix and the run prefix |
+
+Newline delimiting matches `JOSH_CUSTOM_TAGS`, so the JRE-only image's POSIX `sh` splits the list
+without `jq`, and keys containing commas or spaces pass through intact. With no `--data-prefix`
+nothing new goes on the wire and staging is unchanged.
+
 `--time-count` must equal the number of slices the job writes. A job dispatched with `--timestep`
 writes exactly one, so per-timestep fan-out must declare `--time-instant` rather than a
 `--time-start`/`--time-count` range, and combining those results with `--amend` requires ascending,
@@ -113,7 +158,8 @@ contiguous timesteps.
 
 `ghcr.io/schmidtdse/josh/joshsim-batch:latest` (built from `main`; `:dev` tracks `dev`, and
 `:<commit sha>` pins a build) — single image with both entrypoints:
-- `/app/run-entrypoint.sh` — stages from GCS, runs simulation at `--replicate-index`
+- `/app/run-entrypoint.sh` — stages from GCS (any `JOSH_DATA_PREFIXES` plus the run prefix), runs
+  simulation at `--replicate-index`
 - `/app/preprocess-entrypoint.sh` — stages from GCS, preprocesses, uploads result .jshd
 
 Both entrypoints wait for DNS on the host parsed out of `$MINIO_ENDPOINT` before staging, since a

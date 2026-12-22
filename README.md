@@ -143,6 +143,15 @@ $ java -jar joshsim.jar batchRemote Main --target=nautilus \
 
 Stage inputs once with `stageToMinio` and dispatch any number of times against the shared prefix (useful when joshpy drives multiple simulations against the same data). Pass `--require-prestaged` to fail fast if the `.josh-staged.json` sentinel isn't present, or omit it to just warn on manual uploads.
 
+When many runs share large preprocessed `.jshd` / `.jshdz` files, stage the data once to its own prefix and pass it with `--data-prefix` (repeatable). The worker stages each data prefix and the run prefix into one work directory, so the run prefix only needs the `.josh` / `.jshc` files. A file present under more than one prefix fails the job rather than one copy silently winning, and the sentinel check covers each data prefix too.
+
+```
+$ java -jar joshsim.jar stageToMinio --input-dir=./data-v3/ --prefix=shared/data-v3/
+$ java -jar joshsim.jar batchRemote Main --target=nautilus \
+    --minio-prefix=batch-jobs/my-run/inputs/ --data-prefix=shared/data-v3/ \
+    --require-prestaged --replicates=50
+```
+
 Targets are defined as JSON profiles at `~/.josh/targets/<name>.json`. Two target types are supported:
 
 - **HTTP targets** — dispatch to any joshsim server (Cloud Run, self-hosted). The server runs all replicates in-process.
