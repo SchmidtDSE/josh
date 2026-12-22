@@ -279,6 +279,12 @@ public class MinimalEngineBridge implements EngineBridge {
     return isoClock.map(clock -> clock.getAt(absoluteStep));
   }
 
+  @Override
+  public Optional<LocalDate> getIsoTimeAt(long timestep) {
+    // ISO clocks start at timestep 0 but stay relative to the start for parity with absoluteStep.
+    return isoClock.map(clock -> clock.getAt(timestep - getStartTimestep()));
+  }
+
   private String requiredSimulationString(String attributeName) {
     return simulation.getAttributeValue(attributeName)
         .map(EngineValue::getAsString)

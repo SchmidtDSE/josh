@@ -28,6 +28,7 @@ import org.joshsim.lang.io.DebugOutputFacadeBuilder;
 import org.joshsim.lang.io.ExportFacadeFactory;
 import org.joshsim.lang.io.InputGetterStrategy;
 import org.joshsim.lang.io.InputOutputLayer;
+import org.joshsim.lang.io.IsoTimeExportColumn;
 import org.joshsim.lang.parse.JoshImportPreprocessor;
 import org.joshsim.lang.parse.JoshParser;
 import org.joshsim.lang.parse.ParseResult;
@@ -205,9 +206,11 @@ public class JoshSimFacadeUtil {
       bridgeGetter.setDebugOutputFacade(debugFacade);
     }
 
+    // Label export records with the ISO date of their step; a no-op for count-mode simulations.
     CombinedExportFacade exportFacade = new CombinedExportFacade(
         simEntity,
-        exportFactory
+        exportFactory,
+        IsoTimeExportColumn.of(bridge::getIsoTimeAt)
     );
 
     // Create incremental export callback if export configured

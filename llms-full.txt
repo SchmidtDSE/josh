@@ -965,7 +965,7 @@ start patch Default
   export.averageHeight.step = mean(ExampleTree.height)
 end patch
 ```
-The identifier after `export.` (e.g. `averageAge`) becomes the column / variable name in the output, and the expression assigned can be any valid josh expression. 
+The identifier after `export.` (e.g. `averageAge`) becomes the column / variable name in the output, and the expression assigned can be any valid josh expression. CSV exports also add `step` and `replicate` columns automatically; simulations using the ISO clock (`time.type = "ISO"`) additionally get a `time` column with the ISO date just before `step`, unless the model already exports `export.time`.
 
 ### Debug Output
 
@@ -1095,6 +1095,9 @@ The simulation loop, simulation clock, and external coordinate are distinct:
 - ISO mode is opt-in with `time.type = "ISO"`, date-only `time.low`, `time.high`, and positive
   `time.interval`. It exposes `meta.time` as the current ISO date string without changing
   `meta.year` semantics.
+- ISO-mode CSV and in-memory exports automatically add a `time` column (the row's `meta.time`)
+  just before `step`. A model's own `export.time` takes precedence and is not duplicated.
+  Count-mode output and NetCDF / GeoTIFF exports are unchanged.
 
 ```
 start simulation Main
@@ -1245,7 +1248,8 @@ Simulation loop position, optional ISO clock, and external-data coordinates are 
 default count clock preserves `steps.low` / `steps.high`; `meta.stepCount` is zero-based and the
 `meta.year` fallback is the raw timestep. ISO mode is opt-in through `time.type = "ISO"` with
 date-only `time.low`, `time.high`, and positive `time.interval`; it exposes `meta.time` without
-changing `meta.year`.
+changing `meta.year`. ISO-mode CSV and in-memory exports add a `time` date column before `step`
+unless the model already exports `export.time`.
 
 JSHD v2 may declare exact COUNT or ISO coordinates. Read them with `external X at <unit> expr` or
 `external X at time expr`; use `at index` for explicit raw indexing. JSHD v1 is timeless and only

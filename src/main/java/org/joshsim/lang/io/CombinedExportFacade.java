@@ -29,6 +29,7 @@ import org.joshsim.wire.NamedMap;
 public class CombinedExportFacade {
 
   private final ExportFacadeFactory exportFactory;
+  private final IsoTimeExportColumn timeColumn;
   private final int replicateNumber;
   private final Optional<ExportFacade> metaExportFacade;
   private final Optional<ExportFacade> patchExportFacade;
@@ -43,7 +44,23 @@ public class CombinedExportFacade {
    *     functions inside of this template method.
    */
   public CombinedExportFacade(MutableEntity simEntity, ExportFacadeFactory exportFactory) {
+    this(simEntity, exportFactory, IsoTimeExportColumn.disabled());
+  }
+
+  /**
+   * Constructs a facade to manage export operations which may label records with ISO dates.
+   *
+   * @param simEntity the mutable entity representing the simulation context, used to retrieve and
+   *     configure the patch export facade.
+   * @param exportFactory The factory through which to build export facades which implement
+   *     functions inside of this template method.
+   * @param timeColumn The ISO date column passed to each export facade built, disabled for
+   *     simulations on the count clock.
+   */
+  public CombinedExportFacade(MutableEntity simEntity, ExportFacadeFactory exportFactory,
+        IsoTimeExportColumn timeColumn) {
     this.exportFactory = exportFactory;
+    this.timeColumn = timeColumn;
     this.replicateNumber = exportFactory.getReplicateNumber();
     metaExportFacade = getMetaExportFacade(simEntity);
     patchExportFacade = getPatchExportFacade(simEntity);
@@ -228,13 +245,10 @@ public class CombinedExportFacade {
       ExportTarget target = ExportTargetParser.parse(path);
 
       Optional<EngineValue> headerVal = simEntity.getAttributeValue(attribute + ".columns");
-      if (headerVal.isPresent()) {
-        String headerStr = headerVal.get().getAsString();
-        Iterable<String> header = parseHeaderStr(headerStr);
-        exportFacade = Optional.of(exportFactory.build(target, header));
-      } else {
-        exportFacade = Optional.of(exportFactory.build(target));
-      }
+      Optional<Iterable<String>> header = headerVal.map(
+          (value) -> parseHeaderStr(value.getAsString())
+      );
+      exportFacade = Optional.of(exportFactory.build(target, header, timeColumn));
     } else {
       exportFacade = Optional.empty();
     }
