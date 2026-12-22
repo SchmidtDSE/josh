@@ -65,16 +65,23 @@ Client (CLI / joshpy)
     "namespace": "joshsim",
     "image": "ghcr.io/schmidtdse/josh/joshsim-batch:latest",
     "pod_minio_endpoint": "https://storage.googleapis.com",
-    "resources": { "requests": { "cpu": "1", "memory": "2Gi" }, "limits": { "memory": "4Gi" } },
+    "resources": { "requests": { "cpu": "1", "memory": "4Gi" }, "limits": { "memory": "4Gi" } },
     "parallelism": 5,
     "timeoutSeconds": 600,
-    "ttlSecondsAfterFinished": 3600,
+    "ttlSecondsAfterFinished": 86400,
     "spot": true
   },
   "minio_endpoint": "https://storage.googleapis.com",
   "minio_bucket": "dse-nps-josh-batch-storage"
 }
 ```
+
+**Memory:** set `requests.memory` equal to `limits.memory`. Java's heap is 75% of the limit, so a
+pod requesting less can use memory never set aside for it, and Kubernetes evicts such pods first,
+without a grace period or a marker. Size the limit as heap ÷ 0.75.
+
+**`ttlSecondsAfterFinished`:** a day keeps a finished Job's details, including kernel kills, long
+enough to inspect. Finished pods use no compute.
 
 **Credential resolution:** MinIO credentials resolved via `HierarchyConfig`: profile JSON → environment variables. Secrets don't need to live in the profile.
 
@@ -115,9 +122,9 @@ simulations or `--custom-tag` values), which would otherwise overwrite each othe
 Field names follow `.josh-staged.json` and `status.json`: `status`, `host`, `startedAt`, then
 `completedAt` or `failedAt`, plus `reason` and `message` on failure. `host` is `$HOSTNAME`, which
 Kubernetes sets to the pod name, and is omitted when unset. A `started` marker has only `status`
-through `startedAt`. `joshVersion` is the `Implementation-Version` that `fatJar` stamps from
-`git rev-parse`. `exports` lists the replicate's export targets, with `__step__`/`__variable__`
-left in per-step GeoTIFF paths.
+through `startedAt`. `joshVersion` is the build commit that `fatJar` stamps as
+`Implementation-Version`, with `-dirty` for a build with uncommitted changes. `exports` lists the
+replicate's export targets, with `__step__`/`__variable__` left in per-step GeoTIFF paths.
 
 `reason` is a stable code; `message` is free text:
 

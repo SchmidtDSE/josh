@@ -164,6 +164,34 @@ jobs:
             exit 5
           fi
 
+      - name: Test custom tag supplying the export location
+        run: |
+          echo "Testing an export path that starts with a custom tag..."
+          PREFIX=minio://josh-test-bucket/tagged-results
+
+          java -jar build/libs/joshsim-fat.jar inspect-exports \
+            examples/test/minio/tagged_export.josh \
+            MinioTaggedTest \
+            --custom-tag joshpy_prefix=$PREFIX \
+            --json > /tmp/tagged_inspect.json
+          cat /tmp/tagged_inspect.json
+          grep -q '"protocol": "minio"' /tmp/tagged_inspect.json || exit 1
+          grep -q '"host": "josh-test-bucket"' /tmp/tagged_inspect.json || exit 2
+
+          java -Xmx2g -jar build/libs/joshsim-fat.jar run \
+            --replicates=2 \
+            examples/test/minio/tagged_export.josh \
+            MinioTaggedTest \
+            --custom-tag joshpy_prefix=$PREFIX \
+            --minio-endpoint=http://localhost:9000 \
+            --minio-access-key=minioadmin \
+            --minio-secret-key=minioadmin
+
+          ./mc stat testminio/josh-test-bucket/tagged-results/rep_0.csv
+          ./mc stat testminio/josh-test-bucket/tagged-results/rep_1.csv
+
+          echo "✓ Custom tag export test passed"
+
       - name: Test large CSV export to MinIO (multipart upload)
         run: |
           echo "Testing large export forcing multipart upload (>10MB)..."
@@ -358,6 +386,25 @@ jobs:
             exit 7
           fi
 
+          # Dispatch again with the export location supplied only by --custom-tag
+          mkdir -p /tmp/batch-tagged-test
+          cp examples/test/minio/tagged_export.josh /tmp/batch-tagged-test/
+          java -jar build/libs/joshsim-fat.jar stageToMinio \
+            --input-dir=/tmp/batch-tagged-test \
+            --prefix=batch-jobs/http-tagged/inputs/
+
+          java -jar build/libs/joshsim-fat.jar batchRemote MinioTaggedTest \
+            --target=ci-local \
+            --minio-prefix=batch-jobs/http-tagged/inputs/ \
+            --require-prestaged \
+            --replicates=1 \
+            --custom-tag joshpy_prefix=minio://josh-test-bucket/batch-tagged-results \
+            --poll-interval=2 \
+            --timeout=120
+
+          ./mc stat testminio/josh-test-bucket/batch-tagged-results/rep_0.csv
+          echo "✓ Tagged batchRemote results found in MinIO"
+
           # Cleanup server
           kill $SERVER_PID 2>/dev/null || true
 
@@ -380,6 +427,7 @@ jobs:
           echo "✓ NetCDF export to MinIO"
           echo "✓ Mixed MinIO and local exports"
           echo "✓ File upload verification"
+          echo "✓ Custom tag supplying the export location"
           echo "✓ Large CSV export (>10MB multipart upload)"
           echo "✓ Queue backpressure handling"
           echo "✓ Large payload multipart upload"

@@ -159,15 +159,12 @@ public record ReplicateMarker(
   /**
    * Version string recorded in markers written by this build.
    *
-   * <p>Read from the {@code Implementation-Version} attribute of the jar manifest, which the
-   * {@code fatJar} task sets to the git commit it was built from. Falls back to {@code unknown}
-   * when running from classes (tests, IDE) rather than a packaged jar.</p>
+   * <p>The build commit (see {@link JoshVersion#commit()}).</p>
    *
-   * @return The build version, or {@code unknown}.
+   * @return The build commit, or {@code unknown}.
    */
   public static String currentJoshVersion() {
-    String version = ReplicateMarker.class.getPackage().getImplementationVersion();
-    return version == null || version.isBlank() ? "unknown" : version;
+    return JoshVersion.commit();
   }
 
   /**

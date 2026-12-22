@@ -151,16 +151,31 @@ sourceSets {
     }
 }
 
-// Git commit the jar is built from, recorded as Implementation-Version so runtime output (e.g.
-// per-replicate completion markers) can say which build produced it. "unknown" outside a checkout.
-def joshBuildVersion = {
+// Release (latest v* tag) and git commit the jar is built from, recorded in the manifest so
+// --version and runtime output (e.g. per-replicate completion markers) can say which build produced
+// it. The commit gains "-dirty" when tracked files have uncommitted changes.
+def gitOutput = { List<String> args ->
   try {
-    def proc = ["git", "rev-parse", "--short=12", "HEAD"].execute(null, projectDir)
-    def sha = proc.text.trim()
-    return proc.waitFor() == 0 && sha ? sha : "unknown"
+    def proc = (["git"] + args).execute(null, projectDir)
+    def out = proc.text.trim()
+    return proc.waitFor() == 0 ? out : null
   } catch (Exception ignored) {
+    return null
+  }
+}
+
+def joshBuildVersion = {
+  def sha = gitOutput(["rev-parse", "--short=12", "HEAD"])
+  if (!sha) {
     return "unknown"
   }
+  def changes = gitOutput(["status", "--porcelain", "--untracked-files=no"])
+  return changes == "" ? sha : sha + "-dirty"
+}
+
+def joshRelease = {
+  def tag = gitOutput(["describe", "--tags", "--match", "v[0-9]*", "--abbrev=0"])
+  return tag ? tag.substring(1) : "0.0.0"
 }
 
 // Jar containing all dependencies required for production
@@ -168,7 +183,8 @@ task fatJar(type: Jar) {
   manifest {
     attributes(
       "Main-Class": "org.joshsim.JoshSimCommander",
-      "Implementation-Version": joshBuildVersion()
+      "Implementation-Version": joshBuildVersion(),
+      "Specification-Version": joshRelease()
     )
   }
   archiveBaseName = "joshsim"
