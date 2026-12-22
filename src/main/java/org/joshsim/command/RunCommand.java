@@ -12,7 +12,6 @@
 package org.joshsim.command;
 
 import java.io.File;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -20,6 +19,7 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import org.joshsim.JoshSimCommander;
 import org.joshsim.lang.io.MapSerializeStrategy;
+import org.joshsim.util.CustomTagOptions;
 import org.joshsim.util.MinioOptions;
 import org.joshsim.util.OutputOptions;
 import org.joshsim.util.OutputStepsParser;
@@ -107,12 +107,8 @@ public class RunCommand implements Callable<Integer> {
   )
   private String[] dataFiles = new String[0];
 
-  @Option(
-      names = "--custom-tag",
-      description = "Custom template parameters (format: name=value). Can be specified "
-                  + "multiple times."
-  )
-  private String[] customTags = new String[0];
+  @Mixin
+  private CustomTagOptions customTags = new CustomTagOptions();
 
   @Option(
       names = "--output-steps",
@@ -170,34 +166,6 @@ public class RunCommand implements Callable<Integer> {
   private String jobId;
 
   /**
-   * Parses custom parameter command-line options.
-   *
-   * @return Map of custom parameter names to values
-   * @throws IllegalArgumentException if any custom tag is malformed or uses reserved names
-   */
-  private Map<String, String> parseCustomParameters() {
-    Map<String, String> customParameters = new HashMap<>();
-    for (String customTag : customTags) {
-      int equalsIndex = customTag.indexOf('=');
-      if (equalsIndex <= 0 || equalsIndex == customTag.length() - 1) {
-        throw new IllegalArgumentException("Invalid custom-tag format: " + customTag
-            + ". Expected format: name=value");
-      }
-      String name = customTag.substring(0, equalsIndex).trim();
-      String value = customTag.substring(equalsIndex + 1);
-
-      // Validate name doesn't conflict with reserved templates
-      if ("replicate".equals(name) || "step".equals(name) || "variable".equals(name)) {
-        throw new IllegalArgumentException("Custom parameter name '" + name
-            + "' conflicts with reserved template variable");
-      }
-
-      customParameters.put(name, value);
-    }
-    return customParameters;
-  }
-
-  /**
    * Parses the output-steps command line option using the OutputStepsParser utility.
    *
    * @return Optional containing the set of steps to export, or empty if all steps should
@@ -246,7 +214,7 @@ public class RunCommand implements Callable<Integer> {
     }
 
     // Parse CLI-shaped inputs up front for fail-fast validation.
-    Map<String, String> customParameters = parseCustomParameters();
+    Map<String, String> customParameters = customTags.parse();
     Optional<Set<Integer>> parsedOutputSteps = parseOutputSteps();
     Optional<List<Integer>> parsedReplicateIndices;
     try {

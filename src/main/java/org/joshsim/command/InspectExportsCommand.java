@@ -33,6 +33,7 @@ import org.joshsim.lang.interpret.JoshProgram;
 import org.joshsim.lang.io.ExportColumnsUtil;
 import org.joshsim.lang.io.ExportTarget;
 import org.joshsim.lang.io.ExportTargetParser;
+import org.joshsim.util.CustomTagOptions;
 import org.joshsim.util.JsonOutputOptions;
 import org.joshsim.util.OutputOptions;
 import picocli.CommandLine.Command;
@@ -53,6 +54,10 @@ import picocli.CommandLine.Parameters;
  * disturbance type for entity exports (as those are the entities which may be found inside
  * patches). Writers add position, step, and replicate columns as described in
  * {@link ExportColumnsUtil}.</p>
+ *
+ * <p>Paths are reported as a run would write them: values given with {@code --custom-tag} are
+ * substituted, including one that supplies the scheme and host, while per-replicate templates
+ * such as {@code {replicate}} are left as written.</p>
  */
 @Command(
     name = "inspect-exports",
@@ -80,10 +85,20 @@ public class InspectExportsCommand implements Callable<Integer> {
   @Mixin
   private JsonOutputOptions format = new JsonOutputOptions();
 
+  @Mixin
+  private CustomTagOptions customTags = new CustomTagOptions();
+
   @Override
   public Integer call() {
     if (format.hasConflict()) {
       output.printError(format.getConflictMessage());
+      return USAGE_ERROR_CODE;
+    }
+
+    try {
+      customTags.parse();
+    } catch (IllegalArgumentException e) {
+      output.printError(e.getMessage());
       return USAGE_ERROR_CODE;
     }
 
@@ -118,9 +133,9 @@ public class InspectExportsCommand implements Callable<Integer> {
 
       simEntity.startSubstep("constant");
 
-      Optional<EngineValue> patchExport = simEntity.getAttributeValue("exportFiles.patch");
-      Optional<EngineValue> metaExport = simEntity.getAttributeValue("exportFiles.meta");
-      Optional<EngineValue> entityExport = simEntity.getAttributeValue("exportFiles.entity");
+      Optional<String> patchExport = readPath(simEntity, "exportFiles.patch");
+      Optional<String> metaExport = readPath(simEntity, "exportFiles.meta");
+      Optional<String> entityExport = readPath(simEntity, "exportFiles.entity");
 
       Optional<EngineValue> patchDeclared =
           simEntity.getAttributeValue("exportFiles.patch.columns");
@@ -128,11 +143,10 @@ public class InspectExportsCommand implements Callable<Integer> {
       Optional<EngineValue> entityDeclared =
           simEntity.getAttributeValue("exportFiles.entity.columns");
 
-      Optional<EngineValue> debugOrganism = simEntity.getAttributeValue("debugFiles.organism");
-      Optional<EngineValue> debugPatch = simEntity.getAttributeValue("debugFiles.patch");
-      Optional<EngineValue> debugAgent = simEntity.getAttributeValue("debugFiles.agent");
-      Optional<EngineValue> debugDisturbance =
-          simEntity.getAttributeValue("debugFiles.disturbance");
+      Optional<String> debugOrganism = readPath(simEntity, "debugFiles.organism");
+      Optional<String> debugPatch = readPath(simEntity, "debugFiles.patch");
+      Optional<String> debugAgent = readPath(simEntity, "debugFiles.agent");
+      Optional<String> debugDisturbance = readPath(simEntity, "debugFiles.disturbance");
 
       simEntityRaw.endSubstep();
 
@@ -159,6 +173,19 @@ public class InspectExportsCommand implements Callable<Integer> {
       output.printError("Error extracting export paths: " + e.getMessage());
       return 5;
     }
+  }
+
+  /**
+   * Reads an export or debug path with custom tags substituted, as a run would resolve it.
+   *
+   * @param simEntity The simulation entity holding the path.
+   * @param attribute The attribute naming the path, such as {@code exportFiles.patch}.
+   * @return The path, or empty if the attribute is not set.
+   */
+  private Optional<String> readPath(MutableEntity simEntity, String attribute) {
+    return simEntity.getAttributeValue(attribute)
+        .map(EngineValue::getAsString)
+        .map(customTags::apply);
   }
 
   /**
@@ -226,13 +253,13 @@ public class InspectExportsCommand implements Callable<Integer> {
    * @param earthSpace True if the simulation's records gain longitude and latitude.
    * @return Description of the columns or null if the target is not configured.
    */
-  private ExportColumns describeColumns(Optional<EngineValue> exportValue,
+  private ExportColumns describeColumns(Optional<String> exportValue,
         Optional<EngineValue> declaredValue, Map<String, Entity> exemplars, boolean earthSpace) {
     if (exportValue.isEmpty()) {
       return null;
     }
 
-    ExportTarget target = ExportTargetParser.parse(exportValue.get().getAsString());
+    ExportTarget target = ExportTargetParser.parse(exportValue.get());
     boolean inMemory = MEMORY_PROTOCOL.equals(target.getProtocol());
     boolean withLatLng = earthSpace && !inMemory;
 
@@ -262,16 +289,16 @@ public class InspectExportsCommand implements Callable<Integer> {
   }
 
   private void outputJson(
-      Optional<EngineValue> patchExport,
-      Optional<EngineValue> metaExport,
-      Optional<EngineValue> entityExport,
+      Optional<String> patchExport,
+      Optional<String> metaExport,
+      Optional<String> entityExport,
       ExportColumns patchColumns,
       ExportColumns metaColumns,
       ExportColumns entityColumns,
-      Optional<EngineValue> debugOrganism,
-      Optional<EngineValue> debugPatch,
-      Optional<EngineValue> debugAgent,
-      Optional<EngineValue> debugDisturbance
+      Optional<String> debugOrganism,
+      Optional<String> debugPatch,
+      Optional<String> debugAgent,
+      Optional<String> debugDisturbance
   ) {
     StringBuilder json = new StringBuilder();
     json.append("{\n");
@@ -315,14 +342,14 @@ public class InspectExportsCommand implements Callable<Integer> {
     output.printInfo(json.toString());
   }
 
-  private void appendExportJson(StringBuilder json, Optional<EngineValue> exportValue,
+  private void appendExportJson(StringBuilder json, Optional<String> exportValue,
         Optional<ExportColumns> columns) {
     if (exportValue.isEmpty()) {
       json.append("null");
       return;
     }
 
-    String rawPath = exportValue.get().getAsString();
+    String rawPath = exportValue.get();
     ExportTarget target = ExportTargetParser.parse(rawPath);
 
     json.append("{\n");
@@ -390,35 +417,35 @@ public class InspectExportsCommand implements Callable<Integer> {
   }
 
   private void outputPlain(
-      Optional<EngineValue> patchExport,
-      Optional<EngineValue> metaExport,
-      Optional<EngineValue> entityExport,
+      Optional<String> patchExport,
+      Optional<String> metaExport,
+      Optional<String> entityExport,
       ExportColumns patchColumns,
       ExportColumns metaColumns,
       ExportColumns entityColumns,
-      Optional<EngineValue> debugOrganism,
-      Optional<EngineValue> debugPatch,
-      Optional<EngineValue> debugAgent,
-      Optional<EngineValue> debugDisturbance
+      Optional<String> debugOrganism,
+      Optional<String> debugPatch,
+      Optional<String> debugAgent,
+      Optional<String> debugDisturbance
   ) {
     output.printInfo("Simulation: " + simulationName);
     output.printInfo("Export Files:");
-    output.printInfo("  patch: " + (patchExport.map(v -> v.getAsString()).orElse("(not defined)")));
+    output.printInfo("  patch: " + (patchExport.orElse("(not defined)")));
     printPlainColumns(patchColumns);
-    output.printInfo("  meta: " + (metaExport.map(v -> v.getAsString()).orElse("(not defined)")));
+    output.printInfo("  meta: " + (metaExport.orElse("(not defined)")));
     printPlainColumns(metaColumns);
     output.printInfo(
-          "  entity: " + (entityExport.map(v -> v.getAsString()).orElse("(not defined)"))
+          "  entity: " + (entityExport.orElse("(not defined)"))
     );
     printPlainColumns(entityColumns);
     output.printInfo("Debug Files:");
     output.printInfo(
-        "  organism: " + (debugOrganism.map(v -> v.getAsString()).orElse("(not defined)"))
+        "  organism: " + (debugOrganism.orElse("(not defined)"))
     );
-    output.printInfo("  patch: " + (debugPatch.map(v -> v.getAsString()).orElse("(not defined)")));
-    output.printInfo("  agent: " + (debugAgent.map(v -> v.getAsString()).orElse("(not defined)")));
+    output.printInfo("  patch: " + (debugPatch.orElse("(not defined)")));
+    output.printInfo("  agent: " + (debugAgent.orElse("(not defined)")));
     output.printInfo(
-        "  disturbance: " + (debugDisturbance.map(v -> v.getAsString()).orElse("(not defined)"))
+        "  disturbance: " + (debugDisturbance.orElse("(not defined)"))
     );
   }
 

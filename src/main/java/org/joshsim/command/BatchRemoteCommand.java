@@ -10,7 +10,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -25,6 +24,7 @@ import org.joshsim.pipeline.target.MinioPollingStrategy;
 import org.joshsim.pipeline.target.RemoteBatchTarget;
 import org.joshsim.pipeline.target.TargetProfile;
 import org.joshsim.pipeline.target.TargetProfileLoader;
+import org.joshsim.util.CustomTagOptions;
 import org.joshsim.util.MinioHandler;
 import org.joshsim.util.MinioHandler.StagedState;
 import org.joshsim.util.MinioHandler.StagedStatus;
@@ -127,12 +127,8 @@ public class BatchRemoteCommand implements Callable<Integer> {
   )
   private String replicateIndices;
 
-  @Option(
-      names = "--custom-tag",
-      description = "Custom template parameters (format: name=value). Can be specified "
-          + "multiple times. Resolvable as {name} in exportFiles paths."
-  )
-  private String[] customTags = new String[0];
+  @Mixin
+  private CustomTagOptions customTags = new CustomTagOptions();
 
   @Option(
       names = "--no-wait",
@@ -176,7 +172,7 @@ public class BatchRemoteCommand implements Callable<Integer> {
       }
       final List<Integer> parsedReplicateIndices =
           ReplicateSelection.parse(replicateIndices).orElse(List.of());
-      final Map<String, String> parsedCustomTags = parseCustomTags();
+      final Map<String, String> parsedCustomTags = customTags.parse();
       final List<String> normalizedDataPrefixes;
       try {
         normalizedDataPrefixes = normalizeDataPrefixes();
@@ -335,34 +331,6 @@ public class BatchRemoteCommand implements Callable<Integer> {
 
   private static String describeMessage(StagedStatus status) {
     return status.message() != null ? ": " + status.message() : ".";
-  }
-
-  /**
-   * Parses {@code --custom-tag name=value} options into a map.
-   *
-   * <p>Mirrors {@code RunCommand.parseCustomParameters} so the same {@code .josh} script
-   * resolves the same template variables on either run path. Reserved names ({@code replicate},
-   * {@code step}, {@code variable}) are rejected.</p>
-   */
-  private Map<String, String> parseCustomTags() {
-    Map<String, String> parsed = new HashMap<>();
-    for (String customTag : customTags) {
-      int equalsIndex = customTag.indexOf('=');
-      if (equalsIndex <= 0 || equalsIndex == customTag.length() - 1) {
-        throw new IllegalArgumentException("Invalid custom-tag format: " + customTag
-            + ". Expected format: name=value");
-      }
-      String name = customTag.substring(0, equalsIndex).trim();
-      String value = customTag.substring(equalsIndex + 1);
-
-      if ("replicate".equals(name) || "step".equals(name) || "variable".equals(name)) {
-        throw new IllegalArgumentException("Custom parameter name '" + name
-            + "' conflicts with reserved template variable");
-      }
-
-      parsed.put(name, value);
-    }
-    return parsed;
   }
 
   private HttpBatchTarget buildHttpTarget(TargetProfile profile) {

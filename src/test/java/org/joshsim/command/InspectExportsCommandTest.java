@@ -320,4 +320,50 @@ public class InspectExportsCommandTest {
     iterator.forEachRemaining(values::add);
     return values;
   }
+
+  @Test
+  public void testCustomTagCanSupplySchemeAndHost() throws Exception {
+    Path script = tempDir.resolve("tagged.josh");
+    Files.writeString(script, """
+        start simulation Main
+          grid.size = 1 count
+          grid.low = 0 count latitude, 0 count longitude
+          grid.high = 2 count latitude, 2 count longitude
+          steps.low = 0 count
+          steps.high = 1 count
+          exportFiles.patch = "{prefix}/rep_{replicate}.csv"
+          debugFiles.patch = "{prefix}/debug_{replicate}.txt"
+        end simulation
+
+        start patch Default
+          export.value.step = 1
+        end patch
+        """);
+
+    int exitCode = new CommandLine(new InspectExportsCommand()).execute(
+        script.toString(), SIMULATION_NAME, "--custom-tag", "prefix=minio://bucket/runs/abc");
+
+    assertEquals(0, exitCode, errContent.toString());
+    JsonNode root = new ObjectMapper().readTree(outContent.toString());
+
+    // Resolved as a run would write it, leaving per-replicate templates in place.
+    JsonNode patch = root.get("exportFiles").get("patch");
+    assertEquals("minio://bucket/runs/abc/rep_{replicate}.csv", patch.get("raw").asText());
+    assertEquals("minio", patch.get("protocol").asText());
+    assertEquals("bucket", patch.get("host").asText());
+    assertEquals("/runs/abc/rep_{replicate}.csv", patch.get("path").asText());
+    assertEquals("value", patch.get("columns").get(0).asText());
+
+    JsonNode debugPatch = root.get("debugFiles").get("patch");
+    assertEquals("minio", debugPatch.get("protocol").asText());
+  }
+
+  @Test
+  public void testInvalidCustomTagIsUsageError() {
+    int exitCode = new CommandLine(new InspectExportsCommand()).execute(
+        SCRIPT_PATH.toString(), SIMULATION_NAME, "--custom-tag", "replicate=1");
+
+    assertEquals(6, exitCode);
+    assertTrue(errContent.toString().contains("reserved"), errContent.toString());
+  }
 }
