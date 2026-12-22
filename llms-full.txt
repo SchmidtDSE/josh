@@ -29,7 +29,7 @@ java -jar joshsim-fat.jar [COMMAND] [OPTIONS]
 All commands support these global options:
 
 - `--help`: Show command help
-- `--version`: Display version information
+- `--version`: Print the release and build commit, e.g. `0.1.2+abc123def456` (`-dirty` if built with uncommitted changes)
 - `--suppress-info`: Suppress standard output messages
 - `--suppress-errors`: Suppress error messages
 

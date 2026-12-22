@@ -115,9 +115,9 @@ simulations or `--custom-tag` values), which would otherwise overwrite each othe
 Field names follow `.josh-staged.json` and `status.json`: `status`, `host`, `startedAt`, then
 `completedAt` or `failedAt`, plus `reason` and `message` on failure. `host` is `$HOSTNAME`, which
 Kubernetes sets to the pod name, and is omitted when unset. A `started` marker has only `status`
-through `startedAt`. `joshVersion` is the `Implementation-Version` that `fatJar` stamps from
-`git rev-parse`. `exports` lists the replicate's export targets, with `__step__`/`__variable__`
-left in per-step GeoTIFF paths.
+through `startedAt`. `joshVersion` is the build commit that `fatJar` stamps as
+`Implementation-Version`, with `-dirty` for a build with uncommitted changes. `exports` lists the
+replicate's export targets, with `__step__`/`__variable__` left in per-step GeoTIFF paths.
 
 `reason` is a stable code; `message` is free text:
 

@@ -41,6 +41,7 @@ import org.joshsim.lang.io.JvmInputOutputLayerBuilder;
 import org.joshsim.lang.io.JvmWorkingDirInputGetter;
 import org.joshsim.lang.parse.ParseError;
 import org.joshsim.lang.parse.ParseResult;
+import org.joshsim.util.JoshVersion;
 import org.joshsim.util.OutputOptions;
 import picocli.CommandLine;
 
@@ -54,7 +55,7 @@ import picocli.CommandLine;
  *
  * @command joshsim
  * @mixinStandardHelpOptions true
- * @version 1.0
+ * @version Release and build commit, from the jar manifest
  * @description "JoshSim command line interface"
  * @subcommands { ValidateCommand, RunCommand, ServerCommand, PreprocessCommand,
  *                 InspectJshdCommand }
@@ -62,7 +63,7 @@ import picocli.CommandLine;
 @CommandLine.Command(
     name = "joshsim",
     mixinStandardHelpOptions = true,
-    version = "1.0",
+    versionProvider = JoshVersion.Provider.class,
     description = "JoshSim command line interface",
     subcommands = {
         ValidateCommand.class,
