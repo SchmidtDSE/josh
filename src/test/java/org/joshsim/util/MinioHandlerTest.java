@@ -27,6 +27,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -524,5 +525,62 @@ public class MinioHandlerTest {
         .thenThrow(new RuntimeException("permission denied"));
 
     assertThrows(IOException.class, () -> handler.readStagedSentinel("prefix/"));
+  }
+
+  // --- replicate marker tests ---
+
+  @Test
+  void replicateMarkerPath_isJobScopedCarriesStatusAndNormalizesPrefix() {
+    assertEquals("batch-jobs/foo/inputs/.josh-replicates/job-1/4.complete.json",
+        MinioHandler.replicateMarkerPath("batch-jobs/foo/inputs", "job-1", 4,
+            ReplicateMarker.State.COMPLETE));
+    assertEquals("batch-jobs/foo/inputs/.josh-replicates/job-1/4.error.json",
+        MinioHandler.replicateMarkerPath("batch-jobs/foo/inputs/", "job-1", 4,
+            ReplicateMarker.State.ERROR));
+    assertEquals("batch-jobs/foo/inputs/.josh-replicates/job-1/4.started.json",
+        MinioHandler.replicateMarkerPath("batch-jobs/foo/inputs", "job-1", 4,
+            ReplicateMarker.State.STARTED));
+  }
+
+  @Test
+  void writeReplicateMarker_writesJsonToMarkerPath() throws Exception {
+    MinioHandler handler = createHandler();
+    ReplicateMarker marker = new ReplicateMarker(
+        ReplicateMarker.State.COMPLETE, 4, "job-1", "abc123", Optional.of("pod-4"),
+        Optional.of(Instant.parse("2026-12-14T10:00:00Z")),
+        Optional.of(Instant.parse("2026-12-14T10:01:00Z")),
+        List.of("minio://bucket/out_4.csv"), Optional.empty(), Optional.empty());
+    ArgumentCaptor<PutObjectArgs> captor = ArgumentCaptor.forClass(PutObjectArgs.class);
+    StringBuilder body = new StringBuilder();
+    when(minioClient.putObject(captor.capture())).thenAnswer(inv -> {
+      PutObjectArgs args = inv.getArgument(0);
+      body.append(new String(args.stream().readAllBytes(), StandardCharsets.UTF_8));
+      return null;
+    });
+
+    handler.writeReplicateMarker("batch-jobs/foo/inputs/", marker);
+
+    assertEquals("batch-jobs/foo/inputs/.josh-replicates/job-1/4.complete.json",
+        captor.getValue().object());
+    assertEquals("application/json", captor.getValue().contentType());
+    assertEquals("{\"status\":\"complete\",\"replicate\":4,\"jobId\":\"job-1\","
+        + "\"joshVersion\":\"abc123\",\"host\":\"pod-4\",\"startedAt\":\"2026-12-14T10:00:00Z\","
+        + "\"completedAt\":\"2026-12-14T10:01:00Z\","
+        + "\"exports\":[\"minio://bucket/out_4.csv\"]}", body.toString());
+  }
+
+  @Test
+  void writeReplicateMarker_wrapsPutFailureInIoException() throws Exception {
+    MinioHandler handler = createHandler();
+    when(minioClient.putObject(any(PutObjectArgs.class)))
+        .thenThrow(new RuntimeException("network down"));
+    ReplicateMarker marker = new ReplicateMarker(
+        ReplicateMarker.State.ERROR, 0, "job-1", "abc123", Optional.empty(), Optional.empty(),
+        Optional.of(Instant.now()), List.of(), Optional.of(ReplicateMarker.Reason.FAILED),
+        Optional.of("boom"));
+
+    IOException thrown = assertThrows(IOException.class,
+        () -> handler.writeReplicateMarker("prefix/", marker));
+    assertTrue(thrown.getMessage().contains("prefix/.josh-replicates/job-1/0.error.json"));
   }
 }

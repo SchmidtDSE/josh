@@ -152,6 +152,8 @@ $ java -jar joshsim.jar batchRemote Main --target=nautilus \
     --require-prestaged --replicates=50
 ```
 
+Each replicate writes a marker to `<minio-prefix>/.josh-replicates/<jobId>/<replicate>.started.json` when it begins, then `<replicate>.complete.json` when it finishes (or `<replicate>.error.json`, with a `reason` such as `out_of_memory`, if it failed). The status is in the file name, so listing the folder shows which replicates are done, even after Kubernetes has cleaned up the Job. A `started` marker with neither of the others means the replicate is still running or died without reporting. See `llms-full.txt` for the marker format.
+
 Targets are defined as JSON profiles at `~/.josh/targets/<name>.json`. Two target types are supported:
 
 - **HTTP targets** — dispatch to any joshsim server (Cloud Run, self-hosted). The server runs all replicates in-process.

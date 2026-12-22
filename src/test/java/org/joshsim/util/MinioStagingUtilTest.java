@@ -90,6 +90,24 @@ public class MinioStagingUtilTest {
   }
 
   @Test
+  void skipsReplicateCompletionMarkers() throws Exception {
+    when(minio.listObjects(anyString())).thenReturn(List.of(
+        "batch-jobs/foo/inputs/sim.josh",
+        "batch-jobs/foo/inputs/.josh-replicates/job-1/0.complete.json",
+        "batch-jobs/foo/inputs/.josh-replicates/job-1/1.error.json"
+    ));
+    stubDownload("batch-jobs/foo/inputs/sim.josh", "start simulation Main end simulation");
+
+    int downloaded = MinioStagingUtil.stageFromMinio(
+        minio, "batch-jobs/foo/inputs/", tempDir, output);
+
+    assertEquals(1, downloaded);
+    assertFalse(new File(tempDir, ".josh-replicates").exists());
+    verify(minio, never()).downloadFile(
+        eq("batch-jobs/foo/inputs/.josh-replicates/job-1/0.complete.json"), any(File.class));
+  }
+
+  @Test
   void throwsWhenPrefixContainsOnlySentinel() throws Exception {
     when(minio.listObjects(anyString())).thenReturn(List.of(
         "batch-jobs/foo/inputs/.josh-staged.json"
@@ -135,6 +153,26 @@ public class MinioStagingUtilTest {
     assertTrue(new File(tempDir, "sim.josh").exists());
     assertTrue(new File(tempDir, "config.jshc").exists());
     assertFalse(new File(tempDir, ".josh-staged.json").exists());
+  }
+
+  @Test
+  void skipsMarkersUnderEveryPrefixWithoutClashing() throws Exception {
+    when(minio.listObjects("shared/data-v3/")).thenReturn(List.of(
+        "shared/data-v3/data/cover.jshd",
+        "shared/data-v3/.josh-replicates/job-1/0.complete.json"
+    ));
+    when(minio.listObjects("runs/abc/")).thenReturn(List.of(
+        "runs/abc/sim.josh",
+        "runs/abc/.josh-replicates/job-1/0.complete.json"
+    ));
+    stubDownload("shared/data-v3/data/cover.jshd", "cover");
+    stubDownload("runs/abc/sim.josh", "start simulation Main end simulation");
+
+    int downloaded = MinioStagingUtil.stageFromMinio(
+        minio, List.of("shared/data-v3/", "runs/abc/"), tempDir, output);
+
+    assertEquals(2, downloaded);
+    assertFalse(new File(tempDir, ".josh-replicates").exists());
   }
 
   @Test

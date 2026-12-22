@@ -44,6 +44,15 @@ public class MinioHandler {
    */
   public static final String STAGED_SENTINEL_FILENAME = ".josh-staged.json";
 
+  /**
+   * Directory, relative to a MinIO prefix, holding the per-replicate completion markers written by
+   * {@link #writeReplicateMarker}. Downstream tools list
+   * {@code <prefix>/.josh-replicates/<jobId>/<n>.<status>.json} to tell a finished replicate from
+   * one that is still running or died without reporting. Markers are scoped by job because one
+   * staged prefix may serve many dispatches (different simulations or custom tags).
+   */
+  public static final String REPLICATE_MARKER_DIRNAME = ".josh-replicates";
+
   private static final ObjectMapper JSON = new ObjectMapper();
 
   /** Lifecycle state of a staged MinIO prefix, serialized to {@code .josh-staged.json}. */
@@ -423,6 +432,45 @@ public class MinioHandler {
         root.has("failedAt") ? root.get("failedAt").asText() : null,
         root.has("message") ? root.get("message").asText() : null
     ));
+  }
+
+  /**
+   * Build the object path of the completion marker for one replicate of one job under a prefix.
+   *
+   * @param prefix The MinIO object prefix the marker belongs to.
+   * @param jobId The job that ran the replicate.
+   * @param replicate The replicate index the marker describes.
+   * @param state The marker's status, which is part of the object name so that a listing alone
+   *     shows each replicate's state.
+   * @return The path {@code <prefix>/.josh-replicates/<jobId>/<replicate>.<status>.json}, relative
+   *     to the base path.
+   */
+  public static String replicateMarkerPath(String prefix, String jobId, int replicate,
+      ReplicateMarker.State state) {
+    return normalizePrefix(prefix) + REPLICATE_MARKER_DIRNAME + "/" + jobId + "/" + replicate
+        + "." + state.jsonValue() + ".json";
+  }
+
+  /**
+   * Write a completion marker for one replicate under {@link #REPLICATE_MARKER_DIRNAME}.
+   *
+   * <p>Overwrites any marker already present for the same job, replicate and status. A marker of
+   * the other status is left in place; readers treat {@code complete} as winning.</p>
+   *
+   * @param prefix The MinIO object prefix the marker belongs to.
+   * @param marker The marker to serialize; its job id and replicate select the object path.
+   * @throws IOException If serializing or writing the marker fails.
+   */
+  public void writeReplicateMarker(String prefix, ReplicateMarker marker) throws IOException {
+    String path = replicateMarkerPath(
+        prefix, marker.jobId(), marker.replicate(), marker.state());
+    byte[] bytes = JSON.writeValueAsBytes(marker.toJsonFields());
+    try {
+      putBytes(bytes, path, "application/json");
+    } catch (Exception e) {
+      throw new IOException("Failed to write replicate marker to " + path + ": "
+          + e.getMessage(), e);
+    }
   }
 
   private static boolean isNotFoundError(Exception exception) {
