@@ -429,10 +429,10 @@ MinIO credentials are resolved through a hierarchy: profile JSON takes priority 
     "namespace": "joshsim",
     "image": "ghcr.io/schmidtdse/josh/joshsim-batch:latest",
     "pod_minio_endpoint": "https://storage.googleapis.com",
-    "resources": { "requests": { "cpu": "1", "memory": "2Gi" }, "limits": { "memory": "4Gi" } },
+    "resources": { "requests": { "cpu": "1", "memory": "4Gi" }, "limits": { "memory": "4Gi" } },
     "parallelism": 5,
     "timeoutSeconds": 600,
-    "ttlSecondsAfterFinished": 3600,
+    "ttlSecondsAfterFinished": 86400,
     "spot": true
   },
   "minio_endpoint": "https://storage.googleapis.com",
@@ -440,7 +440,7 @@ MinIO credentials are resolved through a hierarchy: profile JSON takes priority 
 }
 ```
 
-K8s target options include `spot` for preemptible VMs (typically 60-90% cost savings), `ttlSecondsAfterFinished` for automatic Job cleanup after a configurable time period, `nodeSelector` for node selection, `pod_minio_endpoint` for custom MinIO endpoints, and `jarPath` to override the default jar location (`/app/joshsim-fat.jar`).
+Set `requests.memory` equal to `limits.memory`: Java's heap is 75% of the limit, and pods requesting less are evicted first. K8s target options include `spot` for preemptible VMs (typically 60-90% cost savings), `ttlSecondsAfterFinished` for automatic Job cleanup after a configurable time period, `nodeSelector` for node selection, `pod_minio_endpoint` for custom MinIO endpoints, and `jarPath` to override the default jar location (`/app/joshsim-fat.jar`).
 
 #### `batchRemote` - Batch Execution on Remote Targets
 Dispatches batch simulations to remote compute targets (HTTP or Kubernetes) against MinIO-staged inputs.
