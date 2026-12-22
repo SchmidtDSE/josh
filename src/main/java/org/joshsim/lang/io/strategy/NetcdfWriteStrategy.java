@@ -202,12 +202,7 @@ public class NetcdfWriteStrategy extends PendingRecordWriteStrategy {
 
             for (int timeIndex = 0; timeIndex < records.size(); timeIndex++) {
               Map<String, String> record = records.get(timeIndex);
-              String value = record.getOrDefault(varName, "0.0");
-              try {
-                dataArray[replicateIndex][timeIndex] = Double.parseDouble(value);
-              } catch (NumberFormatException e) {
-                dataArray[replicateIndex][timeIndex] = 0.0;
-              }
+              dataArray[replicateIndex][timeIndex] = parseValue(record.get(varName));
             }
 
             // Fill remaining time steps with NaN for shorter replicates
@@ -247,6 +242,24 @@ public class NetcdfWriteStrategy extends PendingRecordWriteStrategy {
       tempFile.delete();
     } catch (IOException e) {
       throw new RuntimeException("Failed to write NetCDF data to output stream", e);
+    }
+  }
+
+  /**
+   * Convert one exported value to the double stored in the netCDF variable.
+   *
+   * @param value The exported value, or null if the record does not have the variable.
+   * @return The parsed number, or NaN if the value is missing or not a number.
+   */
+  static double parseValue(String value) {
+    if (value == null) {
+      return Double.NaN;
+    }
+
+    try {
+      return Double.parseDouble(value);
+    } catch (NumberFormatException e) {
+      return Double.NaN;
     }
   }
 

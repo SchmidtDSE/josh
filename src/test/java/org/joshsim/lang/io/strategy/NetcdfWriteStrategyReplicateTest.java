@@ -6,6 +6,7 @@
 
 package org.joshsim.lang.io.strategy;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
@@ -281,7 +282,21 @@ public class NetcdfWriteStrategyReplicateTest {
     ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
     strategy.writeAll(records, outputStream);
 
-    // Assert - should handle missing variable data (fills with default 0.0)
+    // Assert - should handle missing variable data (fills with NaN)
     assertTrue(outputStream.size() > 0, "Should handle missing variable data gracefully");
+  }
+
+  @Test
+  public void testParseValueKeepsNumbers() {
+    assertEquals(20.5, NetcdfWriteStrategy.parseValue("20.5"));
+    assertEquals(3.3144869433E-7, NetcdfWriteStrategy.parseValue("3.3144869433E-7"));
+    assertEquals(0.0, NetcdfWriteStrategy.parseValue("0"));
+  }
+
+  @Test
+  public void testParseValueMarksMissingAndNonNumericAsNan() {
+    assertTrue(Double.isNaN(NetcdfWriteStrategy.parseValue(null)));
+    assertTrue(Double.isNaN(NetcdfWriteStrategy.parseValue("")));
+    assertTrue(Double.isNaN(NetcdfWriteStrategy.parseValue("oak")));
   }
 }
