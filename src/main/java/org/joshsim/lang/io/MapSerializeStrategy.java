@@ -103,6 +103,10 @@ public class MapSerializeStrategy implements MapExportSerializeStrategy {
    * decimal places than the limit are returned as-is. Values with excess precision are truncated
    * (not rounded) to the configured maximum decimal places.</p>
    *
+   * <p>In scientific notation (e.g. {@code 3.3333333333333335E-5}, as {@code Double.toString}
+   * writes values below 1e-3 or from 1e7) only the mantissa's fraction is truncated and the
+   * exponent is kept. Strings whose fraction is not all digits are returned unchanged.</p>
+   *
    * @param valueStr The string to potentially format.
    * @return The original string if non-numeric or within precision, otherwise a truncated version.
    */
@@ -116,12 +120,38 @@ public class MapSerializeStrategy implements MapExportSerializeStrategy {
       return valueStr;
     }
 
-    int decimalDigits = valueStr.length() - dotIndex - 1;
+    int exponentIndex = indexOfExponent(valueStr, dotIndex);
+    int fractionEnd = exponentIndex < 0 ? valueStr.length() : exponentIndex;
+    int decimalDigits = fractionEnd - dotIndex - 1;
     if (decimalDigits <= maxDecimalPlaces) {
       return valueStr;
     }
 
-    return valueStr.substring(0, dotIndex + 1 + maxDecimalPlaces);
+    for (int i = dotIndex + 1; i < fractionEnd; i++) {
+      if (!Character.isDigit(valueStr.charAt(i))) {
+        return valueStr;
+      }
+    }
+
+    String truncated = valueStr.substring(0, dotIndex + 1 + maxDecimalPlaces);
+    return exponentIndex < 0 ? truncated : truncated + valueStr.substring(exponentIndex);
+  }
+
+  /**
+   * Find the start of a scientific notation exponent after the decimal point.
+   *
+   * @param valueStr The string to search.
+   * @param dotIndex The index of the decimal point in valueStr.
+   * @return The index of the 'E' or 'e', or -1 if there is none.
+   */
+  private static int indexOfExponent(String valueStr, int dotIndex) {
+    for (int i = dotIndex + 1; i < valueStr.length(); i++) {
+      char c = valueStr.charAt(i);
+      if (c == 'E' || c == 'e') {
+        return i;
+      }
+    }
+    return -1;
   }
 
 }
