@@ -27,6 +27,15 @@ public class MapSerializeStrategy implements MapExportSerializeStrategy {
   /** Default maximum number of decimal places for numeric values in CSV output. */
   public static final int DEFAULT_MAX_DECIMAL_PLACES = 10;
 
+  /** Prefix marking an attribute for export, stripped from its name to form the column name. */
+  public static final String EXPORT_PREFIX = "export.";
+
+  /** Column holding the grid-space x coordinate of an entity's geometry center. */
+  public static final String POSITION_X_COLUMN = "position.x";
+
+  /** Column holding the grid-space y coordinate of an entity's geometry center. */
+  public static final String POSITION_Y_COLUMN = "position.y";
+
   private final int maxDecimalPlaces;
 
   /**
@@ -61,8 +70,8 @@ public class MapSerializeStrategy implements MapExportSerializeStrategy {
     Map<String, String> result = new HashMap<>(estimatedSize);
 
     for (String name : entity.getAttributeNames()) {
-      if (name.startsWith("export.")) {
-        String key = name.replaceFirst("export\\.", "");
+      if (name.startsWith(EXPORT_PREFIX)) {
+        String key = name.substring(EXPORT_PREFIX.length());
         Optional<EngineValue> value = entity.getAttributeValue(name);
         String valueStr = value.isPresent() ? value.get().getAsString() : "";
         result.put(key, formatNumeric(valueStr));
@@ -71,8 +80,8 @@ public class MapSerializeStrategy implements MapExportSerializeStrategy {
 
     if (entity.getGeometry().isPresent()) {
       EngineGeometry geometry = entity.getGeometry().get();
-      result.put("position.x", formatDecimal(geometry.getCenterX()));
-      result.put("position.y", formatDecimal(geometry.getCenterY()));
+      result.put(POSITION_X_COLUMN, formatDecimal(geometry.getCenterX()));
+      result.put(POSITION_Y_COLUMN, formatDecimal(geometry.getCenterY()));
     }
 
     return result;
