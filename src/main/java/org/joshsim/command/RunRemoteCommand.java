@@ -18,7 +18,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.Base64;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -34,6 +33,7 @@ import org.joshsim.pipeline.remote.RunRemoteContextBuilder;
 import org.joshsim.pipeline.remote.RunRemoteLocalLeaderStrategy;
 import org.joshsim.pipeline.remote.RunRemoteOffloadLeaderStrategy;
 import org.joshsim.pipeline.remote.RunRemoteStrategy;
+import org.joshsim.util.CustomTagOptions;
 import org.joshsim.util.MinioOptions;
 import org.joshsim.util.OutputOptions;
 import org.joshsim.util.ProgressCalculator;
@@ -97,12 +97,8 @@ public class RunRemoteCommand implements Callable<Integer> {
   )
   private String[] dataFiles = new String[0];
 
-  @Option(
-      names = "--custom-tag",
-      description = "Custom template parameters (format: name=value). Can be specified "
-                  + "multiple times."
-  )
-  private String[] customTags = new String[0];
+  @Mixin
+  private CustomTagOptions customTags = new CustomTagOptions();
 
 
   @Option(
@@ -169,34 +165,6 @@ public class RunRemoteCommand implements Callable<Integer> {
 
   /** Parsed form of {@link #replicateIndices}; empty means use the [start, start+count) range. */
   private Optional<List<Integer>> parsedReplicateIndices = Optional.empty();
-
-  /**
-   * Parses custom parameter command-line options.
-   *
-   * @return Map of custom parameter names to values
-   * @throws IllegalArgumentException if any custom tag is malformed or uses reserved names
-   */
-  private Map<String, String> parseCustomParameters() {
-    Map<String, String> customParameters = new HashMap<>();
-    for (String customTag : customTags) {
-      int equalsIndex = customTag.indexOf('=');
-      if (equalsIndex <= 0 || equalsIndex == customTag.length() - 1) {
-        throw new IllegalArgumentException("Invalid custom-tag format: " + customTag
-            + ". Expected format: name=value");
-      }
-      String name = customTag.substring(0, equalsIndex).trim();
-      String value = customTag.substring(equalsIndex + 1);
-
-      // Validate name doesn't conflict with reserved templates
-      if ("replicate".equals(name) || "step".equals(name) || "variable".equals(name)) {
-        throw new IllegalArgumentException("Custom parameter name '" + name
-            + "' conflicts with reserved template variable");
-      }
-
-      customParameters.put(name, value);
-    }
-    return customParameters;
-  }
 
   @Override
   public Integer call() {
@@ -320,7 +288,7 @@ public class RunRemoteCommand implements Callable<Integer> {
         + "(from step " + metadata.getStepsLow() + " to " + metadata.getStepsHigh() + ")");
 
     // Parse custom parameters from command line
-    Map<String, String> customParameters = parseCustomParameters();
+    Map<String, String> customParameters = customTags.parse();
 
     // Create job configurations using JobVariationParser for grid search
     JoshJobBuilder templateJobBuilder = new JoshJobBuilder()

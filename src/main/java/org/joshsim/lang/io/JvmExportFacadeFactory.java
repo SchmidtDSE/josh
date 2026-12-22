@@ -45,6 +45,7 @@ public class JvmExportFacadeFactory implements ExportFacadeFactory {
   private final boolean appendMode;
   private final String timestamp;
   private final int maxDecimalPlaces;
+  private final List<String> exportTargets = new ArrayList<>();
   private TemplateResult lastTemplateResult;
 
   /**
@@ -215,12 +216,33 @@ public class JvmExportFacadeFactory implements ExportFacadeFactory {
 
   @Override
   public ExportFacade build(ExportTarget target, Optional<Iterable<String>> header) {
-    return switch (target.getFileType()) {
-      case "csv" -> buildForCsv(target, header);
+    return build(target, header, IsoTimeExportColumn.disabled());
+  }
+
+  @Override
+  public ExportFacade build(ExportTarget target, Optional<Iterable<String>> header,
+        IsoTimeExportColumn timeColumn) {
+    ExportFacade facade = switch (target.getFileType()) {
+      case "csv" -> buildForCsv(target, header, timeColumn);
       case "nc" -> buildForNetcdf(target, header);
       case "tif", "tiff" -> buildForGeotiff(target, header);
       default -> throw new IllegalArgumentException("Not supported: " + target.getFileType());
     };
+    exportTargets.add(target.toUri());
+    return facade;
+  }
+
+  /**
+   * Lists the target of every export facade this factory has built, in build order.
+   *
+   * <p>Holds one URI per configured export (meta, patch, entity) once a simulation has set up its
+   * exports. Debug outputs are not included. Paths are fully rendered except for per-step and
+   * per-variable placeholders, which remain as {@code __step__} and {@code __variable__}.</p>
+   *
+   * @return The export target URIs, such as {@code minio://bucket/run/out_0.csv}.
+   */
+  public List<String> getExportTargets() {
+    return List.copyOf(exportTargets);
   }
 
   @Override
@@ -372,14 +394,16 @@ public class JvmExportFacadeFactory implements ExportFacadeFactory {
    * @param target Record describing where the export should be written and format details.
    * @param header An optional list of column headers to include in the CSV. If empty, headers are
    *     not included.
+   * @param timeColumn The ISO date column to add to records, disabled for count-mode simulations.
    * @return CsvExportFacade configured to write to the file path specified in the target.
    * @throws IllegalArgumentException if the target is invalid.
    */
-  private ExportFacade buildForCsv(ExportTarget target, Optional<Iterable<String>> header) {
+  private ExportFacade buildForCsv(ExportTarget target, Optional<Iterable<String>> header,
+        IsoTimeExportColumn timeColumn) {
     if (requiresParameterizedOutput(target)) {
-      return buildParameterizedCsv(target, header);
+      return buildParameterizedCsv(target, header, timeColumn);
     } else {
-      return buildConsolidatedCsv(target, header);
+      return buildConsolidatedCsv(target, header, timeColumn);
     }
   }
 
@@ -388,17 +412,14 @@ public class JvmExportFacadeFactory implements ExportFacadeFactory {
    *
    * @param target The export target configuration
    * @param header Optional header columns for the CSV
+   * @param timeColumn The ISO date column to add to records
    * @return CsvExportFacade for consolidated export
    */
   private ExportFacade buildConsolidatedCsv(ExportTarget target,
-                                            Optional<Iterable<String>> header) {
+                                            Optional<Iterable<String>> header,
+                                            IsoTimeExportColumn timeColumn) {
     OutputStreamStrategy outputStreamStrategy = createOutputStreamStrategy(target, appendMode);
-
-    if (header.isPresent()) {
-      return new CsvExportFacade(outputStreamStrategy, serializeStrategy, header.get());
-    } else {
-      return new CsvExportFacade(outputStreamStrategy, serializeStrategy);
-    }
+    return new CsvExportFacade(outputStreamStrategy, serializeStrategy, header, timeColumn);
   }
 
   /**
@@ -406,21 +427,19 @@ public class JvmExportFacadeFactory implements ExportFacadeFactory {
    *
    * @param target The export target configuration
    * @param header Optional header columns for the CSV
+   * @param timeColumn The ISO date column to add to records
    * @return ParameterizedCsvExportFacade for multi-file export
    */
   private ExportFacade buildParameterizedCsv(ExportTarget target,
-      Optional<Iterable<String>> header) {
+      Optional<Iterable<String>> header, IsoTimeExportColumn timeColumn) {
     // Pass factory instance directly
     ReplicateOutputStreamGenerator streamGenerator = new ReplicateOutputStreamGenerator(
         target,
         this
     );
 
-    if (header.isPresent()) {
-      return new ParameterizedCsvExportFacade(streamGenerator, serializeStrategy, header.get());
-    } else {
-      return new ParameterizedCsvExportFacade(streamGenerator, serializeStrategy);
-    }
+    return new ParameterizedCsvExportFacade(streamGenerator, serializeStrategy, header,
+        timeColumn);
   }
 
   /**

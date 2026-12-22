@@ -12,7 +12,6 @@
 package org.joshsim.command;
 
 import java.io.File;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -20,9 +19,11 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import org.joshsim.JoshSimCommander;
 import org.joshsim.lang.io.MapSerializeStrategy;
+import org.joshsim.util.CustomTagOptions;
 import org.joshsim.util.MinioOptions;
 import org.joshsim.util.OutputOptions;
 import org.joshsim.util.OutputStepsParser;
+import org.joshsim.util.ReplicateMarkerWriter;
 import org.joshsim.util.ReplicateSelection;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Mixin;
@@ -106,12 +107,8 @@ public class RunCommand implements Callable<Integer> {
   )
   private String[] dataFiles = new String[0];
 
-  @Option(
-      names = "--custom-tag",
-      description = "Custom template parameters (format: name=value). Can be specified "
-                  + "multiple times."
-  )
-  private String[] customTags = new String[0];
+  @Mixin
+  private CustomTagOptions customTags = new CustomTagOptions();
 
   @Option(
       names = "--output-steps",
@@ -150,33 +147,23 @@ public class RunCommand implements Callable<Integer> {
   )
   private int csvPrecision = MapSerializeStrategy.DEFAULT_MAX_DECIMAL_PLACES;
 
-  /**
-   * Parses custom parameter command-line options.
-   *
-   * @return Map of custom parameter names to values
-   * @throws IllegalArgumentException if any custom tag is malformed or uses reserved names
-   */
-  private Map<String, String> parseCustomParameters() {
-    Map<String, String> customParameters = new HashMap<>();
-    for (String customTag : customTags) {
-      int equalsIndex = customTag.indexOf('=');
-      if (equalsIndex <= 0 || equalsIndex == customTag.length() - 1) {
-        throw new IllegalArgumentException("Invalid custom-tag format: " + customTag
-            + ". Expected format: name=value");
-      }
-      String name = customTag.substring(0, equalsIndex).trim();
-      String value = customTag.substring(equalsIndex + 1);
+  @Option(
+      names = "--completion-marker-prefix",
+      description = "MinIO prefix under which to write a JSON completion marker per replicate at "
+                  + "<prefix>/.josh-replicates/<job-id>/<replicate>.<status>.json: 'started' "
+                  + "when the replicate begins, 'complete' once its exports are written, or "
+                  + "'error' if the run fails or is terminated first. Requires --job-id and "
+                  + "MinIO configuration. Marker write failures are logged and do not fail the "
+                  + "run."
+  )
+  private String completionMarkerPrefix;
 
-      // Validate name doesn't conflict with reserved templates
-      if ("replicate".equals(name) || "step".equals(name) || "variable".equals(name)) {
-        throw new IllegalArgumentException("Custom parameter name '" + name
-            + "' conflicts with reserved template variable");
-      }
-
-      customParameters.put(name, value);
-    }
-    return customParameters;
-  }
+  @Option(
+      names = "--job-id",
+      description = "Identifier of the dispatching batch job. Scopes and is recorded in "
+                  + "completion markers (see --completion-marker-prefix)."
+  )
+  private String jobId;
 
   /**
    * Parses the output-steps command line option using the OutputStepsParser utility.
@@ -227,7 +214,7 @@ public class RunCommand implements Callable<Integer> {
     }
 
     // Parse CLI-shaped inputs up front for fail-fast validation.
-    Map<String, String> customParameters = parseCustomParameters();
+    Map<String, String> customParameters = customTags.parse();
     Optional<Set<Integer>> parsedOutputSteps = parseOutputSteps();
     Optional<List<Integer>> parsedReplicateIndices;
     try {
@@ -235,6 +222,23 @@ public class RunCommand implements Callable<Integer> {
     } catch (IllegalArgumentException e) {
       output.printError(e.getMessage());
       return 1;
+    }
+
+    // Configuration problems fail before the run rather than after it, when nothing could
+    // record the marker anyway.
+    Optional<ReplicateMarkerWriter> completionMarkers = Optional.empty();
+    if (completionMarkerPrefix != null && !completionMarkerPrefix.isBlank()) {
+      if (jobId == null || jobId.isBlank()) {
+        output.printError("--completion-marker-prefix requires --job-id");
+        return 1;
+      }
+      if (!minioOptions.isMinioOutput()) {
+        output.printError("--completion-marker-prefix requires MinIO configuration "
+            + "(--minio-endpoint or MINIO_ENDPOINT, plus credentials and bucket)");
+        return 1;
+      }
+      completionMarkers = Optional.of(ReplicateMarkerWriter.forMinio(
+          minioOptions, completionMarkerPrefix, jobId, output));
     }
 
     RunUtil.RunOptions options = RunUtil.RunOptions.builder(file, simulation)
@@ -252,9 +256,18 @@ public class RunCommand implements Callable<Integer> {
         .dataFiles(dataFiles)
         .customParameters(customParameters)
         .minioOptions(minioOptions)
+        .completionMarkers(completionMarkers)
         .build();
 
-    RunUtil.RunResult result = RunUtil.run(options, output);
+    // Report replicates as terminated if the JVM is shut down mid-run (e.g. SIGTERM on pod
+    // eviction or spot preemption). Removed afterwards so a normal exit reports nothing extra.
+    completionMarkers.ifPresent(ReplicateMarkerWriter::installTerminationHook);
+    RunUtil.RunResult result;
+    try {
+      result = RunUtil.run(options, output);
+    } finally {
+      completionMarkers.ifPresent(ReplicateMarkerWriter::removeTerminationHook);
+    }
 
     if (result.getInitFailureStep().isPresent()) {
       JoshSimCommander.CommanderStepEnum failStep = result.getInitFailureStep().get();

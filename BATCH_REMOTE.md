@@ -15,6 +15,9 @@ Client (CLI / joshpy)
   ├─ Poll ────────────────→ HTTP target: read status.json from GCS (MinioPollingStrategy)
   │                         K8s target:  read Job API (KubernetesPollingStrategy)
   │
+  ├─ Per-replicate ───────→ both targets: <prefix>/.josh-replicates/<jobId>/<n>.<status>.json
+  │  completion markers     (outlive the K8s Job; see "Replicate completion markers")
+  │
   └─ Results ─────────────→ GCS via minio:// export paths in .josh script
                             (preprocessBatch also downloads result .jshd)
 ```
@@ -28,8 +31,9 @@ Client (CLI / joshpy)
 ### K8s target (GKE Autopilot, Nautilus, EKS)
 - Creates an indexed Job — one pod per replicate, parallel up to `parallelism`
 - Each pod uses `--replicate-index=$JOB_COMPLETION_INDEX` for unique `{replicate}` paths
-- No status.json in GCS — poller reads Job API directly
+- No status.json in GCS — poller reads Job API directly. Each pod does write a per-replicate completion marker, which outlives the Job's TTL
 - `-XX:+ExitOnOutOfMemoryError` in entrypoints — exit code 3 for OOM, detected by poller
+- `run-entrypoint.sh` runs java as a child, forwards the SIGTERM sent on eviction or spot preemption to it, and writes an `error` marker itself when java exits 3 (heap OOM) or 137 (SIGKILL); java gets `-XX:MaxRAMPercentage=75`
 - Spot VM support via `"spot": true`, Job TTL cleanup via `"ttlSecondsAfterFinished"`
 - Profile type: `"type": "kubernetes"`
 
@@ -83,6 +87,74 @@ server-assigned UID.
 Set `ttlSecondsAfterFinished` on any target you care about — it is what actually triggers the
 cascade. Without it the Job (and therefore the Secret) survives until deleted by hand.
 
+### Replicate completion markers
+
+Each replicate writes `<prefix>/.josh-replicates/<jobId>/<replicate>.<status>.json` to MinIO, where
+`<status>` is `started`, `complete` or `error`, so a dispatcher (joshpy) can tell done from not
+done on every target type, including after K8s has garbage-collected the Job under `ttlSecondsAfterFinished`.
+The status is in the object name so that one listing of `.josh-replicates/` gives every
+replicate's state without downloading any marker.
+
+| Target | Writer | `<prefix>` |
+|---|---|---|
+| K8s | `run --completion-marker-prefix=$JOSH_MINIO_PREFIX --job-id=$JOSH_JOB_ID` in `run-entrypoint.sh`; the entrypoint itself (via `markReplicateFailed`) when Java exits 3 or 137 | staged input prefix |
+| HTTP | `JoshSimBatchHandler`, as each replicate in the job starts and finishes | `minioPrefix`, or `batch-status/<jobId>/` when absent |
+
+Markers are scoped by `jobId` because a staged prefix is shared across dispatches (different
+simulations or `--custom-tag` values), which would otherwise overwrite each other's replicate 0.
+`stageFromMinio` skips `.josh-replicates/` so pods never download them as inputs.
+
+```json
+{"status":"started","replicate":3,"jobId":"<uuid>","joshVersion":"<git sha>",
+ "host":"<pod name>","startedAt":"..."}
+{"status":"complete","replicate":3,"jobId":"<uuid>","joshVersion":"<git sha>",
+ "host":"<pod name>","startedAt":"...","completedAt":"...",
+ "exports":["minio://bucket/results/out_3.csv"]}
+```
+
+Field names follow `.josh-staged.json` and `status.json`: `status`, `host`, `startedAt`, then
+`completedAt` or `failedAt`, plus `reason` and `message` on failure. `host` is `$HOSTNAME`, which
+Kubernetes sets to the pod name, and is omitted when unset. A `started` marker has only `status`
+through `startedAt`. `joshVersion` is the `Implementation-Version` that `fatJar` stamps from
+`git rev-parse`. `exports` lists the replicate's export targets, with `__step__`/`__variable__`
+left in per-step GeoTIFF paths.
+
+`reason` is a stable code; `message` is free text:
+
+| `reason` | Written by | When |
+|---|---|---|
+| `failed` | `run` / HTTP server | Script error, unknown simulation, engine exception |
+| `terminated` | `run`'s shutdown hook | SIGTERM (eviction, spot preemption) before the replicate finished |
+| `out_of_memory` | entrypoint | Java exited 3: heap exhausted under `-XX:+ExitOnOutOfMemoryError` |
+| `killed` | entrypoint | Java exited 137 while the entrypoint survived: almost always the kernel OOM killer choosing Java |
+
+**Semantics.** `started` is written when the replicate begins its simulation, after staging and
+parsing, with the same `startedAt` its finished marker will carry. It means an attempt began, never
+that one is running now; a retry overwrites it. `complete` is written only after
+`exportFacade.join()` returns, and a MinIO export object appears only when its stream closes, so
+`complete` means the outputs are in place. It is the only trustworthy state:
+
+- **`<n>.complete.json` exists:** done, even if `<n>.error.json` also exists. With `backoffLimit` > 0
+  a failed attempt can be followed by a successful retry; the error file is left in place.
+- **`<n>.error.json` without `complete`:** the latest attempts failed. Every replicate the process owned and had
+  not completed gets one, including ones that never started (no `startedAt`).
+- **`<n>.started.json` alone:** the replicate is still running, or its attempt died without
+  reporting: a kernel OOM kill of the container (cgroup v2 kills every process in it, the
+  default from Kubernetes 1.28), or SIGKILL at the end of the termination grace period.
+- **No marker:** the replicate has not started, or died before its simulation began (staging,
+  parsing), or the `started` write failed.
+- **Write failures** are logged and never fail the replicate, so a MinIO blip can leave a completed
+  replicate without its marker; treat that like "not finished" and re-run it.
+- **Markers are never deleted**, by Josh or by `stageFromMinio`.
+
+**Memory.** Both entrypoints start the main Java process with `-XX:MaxRAMPercentage=75` (Java's
+default is 25% of the container limit) and `-XX:+ExitOnOutOfMemoryError`. With most of the limit
+given to the heap, running out of memory usually means a heap OOM (exit 3) rather than a kernel kill
+of the whole container. For `run`, exit 3 is recorded as `out_of_memory`; preprocessing writes no
+markers. In `run-entrypoint.sh` Java runs as a child of the shell, not via `exec`, so the shell can
+read its exit code; the shell forwards SIGTERM to Java so the shutdown hook
+still runs. The pod still exits with Java's code (3, 137, 143), so `pollBatch` reports as before.
+
 ### Server endpoints
 
 - `POST /runBatch` — async simulation execution, returns 202 + statusPath
@@ -104,6 +176,51 @@ so all three surfaces stay in step:
 
 Blank values stay off the wire, and omitting them all writes a timeless .jshd.
 
+### Shared data prefixes
+
+A run prefix normally holds everything the job reads, so every run that uses the same large
+`.jshd` / `.jshdz` needs its own copy. `batchRemote --data-prefix=<prefix>` (repeatable) stages one
+or more shared prefixes into the same work directory as `--minio-prefix`, so the run prefix only
+needs the `.josh` / `.jshc` files:
+
+```bash
+# Once: publish the shared data (writes its own .josh-staged.json)
+java -jar joshsim-fat.jar stageToMinio --input-dir=./data-v3/ --prefix=shared/data-v3/
+
+# Per run: stage just the script and config
+java -jar joshsim-fat.jar stageToMinio --input-dir=./run-a/ --prefix=batch-jobs/run-a/inputs/
+java -jar joshsim-fat.jar batchRemote Main --target=gke-prod \
+    --minio-prefix=batch-jobs/run-a/inputs/ --data-prefix=shared/data-v3/ --replicates=10
+```
+
+- **Layout.** Each prefix's objects land at their path relative to that prefix, exactly as a single
+  `--minio-prefix` would. `shared/data-v3/data/cover.jshd` becomes `data/cover.jshd` in the work
+  dir, so the `.josh` script's `external` paths are unchanged.
+- **Collisions are errors.** Every prefix is listed before anything is downloaded; if two prefixes
+  supply the same relative path, staging fails and names the path and both prefixes. Letting the
+  run prefix win would make a stale copy left in a run prefix silently shadow the shared data, and
+  the simulation would still finish, just on the wrong inputs. A run that genuinely needs
+  different data should point its `.josh` at a different path.
+- **Overlap is rejected before dispatch.** Prefixes may not repeat or nest (e.g.
+  `--data-prefix=sweeps/s1/` beside `--minio-prefix=sweeps/s1/jobs/abc/` would also download
+  every other job under the sweep).
+- **Sentinels.** The `.josh-staged.json` check applies to each data prefix just as to
+  `--minio-prefix`: warn if absent, fail if staging is in progress or errored, and with
+  `--require-prestaged` fail unless it reports `complete`.
+- **Empty data prefixes fail.** A data prefix with no objects (usually a typo) fails staging rather
+  than running without its data.
+
+| Transport | Encoding |
+|---|---|
+| CLI | `--data-prefix=shared/data-v3/` (repeatable) |
+| HTTP form (`/runBatch`) | `dataPrefixes`, newline-delimited; requires `stageFromMinio=true` |
+| K8s pod env | `JOSH_DATA_PREFIXES`, newline-delimited |
+| Worker | one `stageFromMinio --prefix=...` call with every data prefix and the run prefix |
+
+Newline delimiting matches `JOSH_CUSTOM_TAGS`, so the JRE-only image's POSIX `sh` splits the list
+without `jq`, and keys containing commas or spaces pass through intact. With no `--data-prefix`
+nothing new goes on the wire and staging is unchanged.
+
 `--time-count` must equal the number of slices the job writes. A job dispatched with `--timestep`
 writes exactly one, so per-timestep fan-out must declare `--time-instant` rather than a
 `--time-start`/`--time-count` range, and combining those results with `--amend` requires ascending,
@@ -113,7 +230,8 @@ contiguous timesteps.
 
 `ghcr.io/schmidtdse/josh/joshsim-batch:latest` (built from `main`; `:dev` tracks `dev`, and
 `:<commit sha>` pins a build) — single image with both entrypoints:
-- `/app/run-entrypoint.sh` — stages from GCS, runs simulation at `--replicate-index`
+- `/app/run-entrypoint.sh` — stages from GCS (any `JOSH_DATA_PREFIXES` plus the run prefix), runs
+  simulation at `--replicate-index`
 - `/app/preprocess-entrypoint.sh` — stages from GCS, preprocesses, uploads result .jshd
 
 Both entrypoints wait for DNS on the host parsed out of `$MINIO_ENDPOINT` before staging, since a

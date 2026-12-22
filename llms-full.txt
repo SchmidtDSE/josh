@@ -59,12 +59,14 @@ java -jar joshsim-fat.jar run <script.josh> <SimulationName> [OPTIONS]
 - `<SimulationName>`: Name of simulation to execute
 
 **Options:**
+- `--completion-marker-prefix <prefix>`: Write a JSON completion marker per replicate to MinIO at `<prefix>/.josh-replicates/<job-id>/<replicate>.<status>.json` (see "Replicate completion markers" under Batch commands); requires `--job-id` and MinIO configuration
 - `--crs <CRS>`: Coordinate Reference System (e.g., `EPSG:4326`)
 - `--csv-precision <places>`: Max decimal places in CSV output, -1 for unlimited (default: 10)
 - `--custom-tag <name=value>`: Custom template parameters; repeatable
 - `--data <path>`: Path to directory containing external data files
 - `--enable-profiler`: Enable evalDuration profiling
 - `--export-queue-size <size>`: Max records to buffer for backpressure (default: 1000000)
+- `--job-id <id>`: Batch job identifier; scopes and is recorded in completion markers
 - `-o, --output <path>`: Output file path
 - `--output-format <format>`: Output format (csv, netcdf, geotiff)
 - `--output-steps <steps>`: Comma-separated list of time steps to export (e.g., 5,7,8,9,20)
@@ -184,11 +186,12 @@ Inspects values in preprocessed JSHD or JSHDZ files at specific coordinates and 
 
 ```bash
 java -jar joshsim-fat.jar inspectJshd <file.jshd|file.jshdz> <variable> <timestep> <x> <y>
+java -jar joshsim-fat.jar inspectJshd <file.jshd|file.jshdz> --metadata
 ```
 
 **Parameters:**
 - `<file.jshd>` or `<file.jshdz>`: Path to JSHD or JSHDZ file to inspect
-- `<variable>`: Variable name to examine
+- `<variable>`: Variable name to examine (always `data`; optional with `--metadata`)
 - `<timestep>`: Time step to inspect
 - `<x>`: X coordinate (grid space)
 - `<y>`: Y coordinate (grid space)
@@ -205,9 +208,33 @@ java -jar joshsim-fat.jar inspectJshd <file.jshd|file.jshdz> <variable> <timeste
   "csv": "/path/to/output.csv"
 }
 ```
+- `--metadata`: Print the file's header as JSON instead of inspecting a value. Only the header is read (and, for `.jshdz`, decompressed), so this is fast even for very large files, and no CSV is written. `<variable>` is optional (if given it must be `data`) and `<timestep>`, `<x>`, and `<y>` are ignored. Cannot be combined with `--to-csv`. `timeAxis` is `null` for version 1 files or when no time axis was declared during preprocessing. Count axes give `start` and `increment` as numbers with a `countUnit`, ISO axes give `start` as a date and `interval` as an ISO-8601 period, and instants (`kind` of `instant`) have a null `increment` / `interval`:
+```bash
+java -jar joshsim-fat.jar inspectJshd temperature.jshd --metadata
+```
+```json
+{
+  "version": 2,
+  "minX": 0, "maxX": 922,
+  "minY": 0, "maxY": 1112,
+  "minTimestep": 0, "maxTimestep": 2,
+  "width": 923, "height": 1113,
+  "units": "K",
+  "timeAxis": {
+    "type": "count",
+    "kind": "range",
+    "coordinateName": "time",
+    "start": 2024,
+    "increment": 1,
+    "interval": null,
+    "countUnit": "year",
+    "count": 3
+  }
+}
+```
 
 ### `inspect-exports` - Export Path Extraction
-Parses a Josh script and extracts the configured export and debug file paths from a simulation without running it. Useful for build systems, CI/CD pipelines, and tooling that needs to know where simulation outputs will be written.
+Parses a Josh script and extracts the configured export and debug file paths from a simulation without running it, along with the columns each export will contain. Useful for build systems, CI/CD pipelines, and tooling that needs to know where simulation outputs will be written and what they will hold.
 
 ```bash
 java -jar joshsim-fat.jar inspect-exports <script.josh> <SimulationName> [OPTIONS]
@@ -220,6 +247,23 @@ java -jar joshsim-fat.jar inspect-exports <script.josh> <SimulationName> [OPTION
 **Options:**
 - `--json`: Output in JSON format; this is the default and the flag is accepted for explicitness
 - `--no-json`, `--plain`: Output plain text instead of JSON
+- `--custom-tag name=value`: Substitute `{name}` in export and debug paths, as `run` does. Can be repeated. A tag may supply the scheme and host (`exportFiles.patch = "{prefix}/rep_{replicate}.csv"` with `--custom-tag prefix=minio://bucket/runs/abc`). Templates without a tag, such as `{replicate}`, are reported as written
+
+**Columns:** Each configured entry under `exportFiles` reports `columns`, `columnsDeclared`, and `columnsByEntity` (debug files do not). Columns are found from entity definitions without running the simulation: the `export.*` attributes (prefix removed) of the patch named by `grid.patch` for `patch`, of the simulation for `meta`, and of every organism / agent and disturbance for `entity`. Then come `position.x` and `position.y` (not for `meta`, which has no position), `position.longitude` and `position.latitude` when the grid is in degrees with a size in meters (not for `memory://` editor targets), and finally `step` and `replicate`. If `exportFiles.<target>.columns` is declared, `columns` is exactly that list (`columnsDeclared` is `true`) since only declared columns are written. `columnsByEntity` gives the columns each entity type's records carry. Inferred columns are listed in a stable order which may differ from the column order of the written CSV. Units are not reported as they are only known at runtime.
+```json
+"patch": {
+  "raw": "file:///tmp/out.csv",
+  "protocol": "file",
+  "host": "",
+  "path": "/tmp/out.csv",
+  "fileType": "csv",
+  "columns": ["meanHeight", "treeCount", "position.x", "position.y", "position.longitude", "position.latitude", "step", "replicate"],
+  "columnsDeclared": false,
+  "columnsByEntity": {
+    "Default": ["meanHeight", "treeCount", "position.x", "position.y", "position.longitude", "position.latitude", "step", "replicate"]
+  }
+}
+```
 
 ### `inspect-imports` - Import Path Discovery
 Parses a Josh script and lists every `import "path"` reachable from it (including nested imports), without running the simulation. Useful for build systems, CI/CD pipelines, and tooling (such as joshpy) that needs to know which files make up a model.
@@ -410,12 +454,13 @@ java -jar joshsim-fat.jar batchRemote <SimulationName> --target <name> --minio-p
 
 **Options:**
 - `--custom-tag <name=value>`: Custom template parameters (format: `name=value`); can be specified multiple times; resolvable as `{name}` in exportFiles paths
+- `--data-prefix <prefix>`: Shared MinIO prefix holding data the run reads (e.g., `shared/data-v3/`); can be specified multiple times. Each prefix is staged into the same work directory as `--minio-prefix`, at paths relative to that prefix, so large `.jshd`/`.jshdz` files can live once in a shared prefix while the run prefix holds only `.josh`/`.jshc` files. A file present under more than one staged prefix fails the job; prefixes may not repeat or nest
 - `--minio-prefix <prefix>`: MinIO object prefix where inputs live (e.g., `batch-jobs/my-run/inputs/`) (required)
 - `--no-wait`: Dispatch and exit without polling for completion; returns job ID as JSON
 - `--poll-interval <seconds>`: Seconds between status polls (default: 5)
 - `--replicate-start <index>`: Starting replicate index (default: 0); combined with `--replicates` selects range `[start, start+count)`
 - `--replicates <N>`: Number of replicates to execute (default: 1)
-- `--require-prestaged`: Fail fast unless `.josh-staged.json` at `--minio-prefix` reports 'complete'
+- `--require-prestaged`: Fail fast unless `.josh-staged.json` at `--minio-prefix` (and at each `--data-prefix`) reports 'complete'
 - `--target <name>`: Target profile name (loads `~/.josh/targets/<name>.json`) (required)
 - `--timeout <seconds>`: Maximum seconds to wait for completion (default: 3600)
 
@@ -429,7 +474,36 @@ java -jar joshsim-fat.jar batchRemote Main --target=nautilus \
 # Dispatch and return immediately (no polling)
 java -jar joshsim-fat.jar batchRemote Main --target=nautilus \
     --minio-prefix=batch-jobs/my-run/inputs/ --no-wait
+
+# Read large preprocessed data from a shared prefix instead of copying it into every run
+java -jar joshsim-fat.jar batchRemote Main --target=nautilus \
+    --minio-prefix=batch-jobs/my-run/inputs/ --data-prefix=shared/data-v3/ --replicates=50
 ```
+
+#### Replicate completion markers
+Each replicate of a `batchRemote` job writes a small JSON marker to MinIO at `<minio-prefix>/.josh-replicates/<jobId>/<replicate>.<status>.json` (`3.started.json`, `3.complete.json`, `3.error.json`), so per-replicate progress stays readable after the K8s Job API has deleted the Job (`ttlSecondsAfterFinished`). The status is in the name, so listing `.josh-replicates/` is enough to see every replicate's state. Kubernetes pods write it via `run --completion-marker-prefix=$JOSH_MINIO_PREFIX --job-id=$JOSH_JOB_ID`, and the entrypoint writes it with `markReplicateFailed` when Java exits 3 or 137; HTTP targets write it from the server (under `batch-status/<jobId>/` if the request carries no `minioPrefix`). Markers are job-scoped because one staged prefix can serve many dispatches. `stageFromMinio` skips `.josh-replicates/`.
+
+```json
+{"status":"complete","replicate":3,"jobId":"<uuid>","joshVersion":"<git sha>",
+ "host":"josh-<jobId>-3-x7k2p","startedAt":"2026-12-14T10:00:00Z",
+ "completedAt":"2026-12-14T10:05:30Z","exports":["minio://bucket/results/out_3.csv"]}
+```
+
+- `status` is `started` when the replicate begins its simulation (fields `status` through `startedAt` only; it means an attempt began, not that it is running now, and a retry overwrites it), `complete` once the replicate's exports are written and closed, or `error` with `failedAt`, `reason` and `message` if it failed first. `startedAt` is omitted for a replicate that never started. `host` is `$HOSTNAME` (the pod name under Kubernetes), omitted when unset.
+- `reason` is one of `failed` (script or engine error), `terminated` (SIGTERM before finishing), `out_of_memory` (Java exited 3: heap exhausted) or `killed` (Java exited 137 while the entrypoint survived, almost always the kernel OOM killer).
+- Only `complete` is final: if both `<n>.complete.json` and `<n>.error.json` exist, a retry succeeded after a failed attempt. `started` with neither of the others means still running, or the whole container was killed without reporting (a kernel OOM kill of the container, or SIGKILL after the grace period). No marker means the replicate has not started its simulation. Markers are never deleted.
+- Batch pods (run and preprocess) run Java with `-XX:MaxRAMPercentage=75` and `-XX:+ExitOnOutOfMemoryError`, so running out of memory is usually a heap OOM that gets an `out_of_memory` marker rather than a container kill that leaves none.
+- Marker writes are best effort: a failed write is logged and never fails the run.
+
+#### `markReplicateFailed` - Record a failure the run could not report
+Used by `run-entrypoint.sh`; writes `<prefix>/.josh-replicates/<job-id>/<replicate>.error.json`.
+
+```bash
+java -jar joshsim-fat.jar markReplicateFailed --prefix=<prefix> --job-id=<id> --replicate=<n> \
+    --reason=out_of_memory [--message=<text>] [--started-at=2026-12-15T10:00:00Z]
+```
+
+Needs MinIO configuration like `stageFromMinio`. Exit codes: 0 written, 1 bad `--reason` or `--started-at`, 2 usage error, 100 MinIO error.
 
 #### `preprocessBatch` - Remote Data Preprocessing
 Dispatches geospatial data preprocessing to remote compute targets via MinIO staging, then downloads the resulting `.jshd` file.
@@ -497,13 +571,17 @@ java -jar joshsim-fat.jar stageFromMinio --prefix <prefix> --output-dir <path> [
 ```
 
 **Options:**
-- `--prefix <prefix>`: MinIO object prefix to download from (e.g., `batch-jobs/abc/inputs/`) (required)
+- `--prefix <prefix>`: MinIO object prefix to download from (e.g., `batch-jobs/abc/inputs/`) (required); can be specified multiple times to merge several prefixes into the output directory, each at paths relative to its own prefix. A file present under more than one prefix is an error
 - `--output-dir <path>`: Local directory to download files into (required)
 
 **Examples:**
 ```bash
 # Download staged inputs from MinIO
 java -jar joshsim-fat.jar stageFromMinio --prefix=batch-jobs/abc/inputs/ --output-dir=./work/
+
+# Merge a shared data prefix with a run prefix (what batch workers do for --data-prefix)
+java -jar joshsim-fat.jar stageFromMinio --prefix=shared/data-v3/ \
+    --prefix=batch-jobs/abc/inputs/ --output-dir=./work/
 ```
 
 #### `pollBatch` - Batch Job Status Polling
@@ -924,7 +1002,7 @@ start patch Default
   export.averageHeight.step = mean(ExampleTree.height)
 end patch
 ```
-The identifier after `export.` (e.g. `averageAge`) becomes the column / variable name in the output, and the expression assigned can be any valid josh expression. 
+The identifier after `export.` (e.g. `averageAge`) becomes the column / variable name in the output, and the expression assigned can be any valid josh expression. CSV exports also add `step` and `replicate` columns automatically; simulations using the ISO clock (`time.type = "ISO"`) additionally get a `time` column with the ISO date just before `step`, unless the model already exports `export.time`.
 
 ### Debug Output
 
@@ -1054,6 +1132,9 @@ The simulation loop, simulation clock, and external coordinate are distinct:
 - ISO mode is opt-in with `time.type = "ISO"`, date-only `time.low`, `time.high`, and positive
   `time.interval`. It exposes `meta.time` as the current ISO date string without changing
   `meta.year` semantics.
+- ISO-mode CSV and in-memory exports automatically add a `time` column (the row's `meta.time`)
+  just before `step`. A model's own `export.time` takes precedence and is not duplicated.
+  Count-mode output and NetCDF / GeoTIFF exports are unchanged.
 
 ```
 start simulation Main
@@ -1204,7 +1285,8 @@ Simulation loop position, optional ISO clock, and external-data coordinates are 
 default count clock preserves `steps.low` / `steps.high`; `meta.stepCount` is zero-based and the
 `meta.year` fallback is the raw timestep. ISO mode is opt-in through `time.type = "ISO"` with
 date-only `time.low`, `time.high`, and positive `time.interval`; it exposes `meta.time` without
-changing `meta.year`.
+changing `meta.year`. ISO-mode CSV and in-memory exports add a `time` date column before `step`
+unless the model already exports `export.time`.
 
 JSHD v2 may declare exact COUNT or ISO coordinates. Read them with `external X at <unit> expr` or
 `external X at time expr`; use `at index` for explicit raw indexing. JSHD v1 is timeless and only

@@ -143,6 +143,17 @@ $ java -jar joshsim.jar batchRemote Main --target=nautilus \
 
 Stage inputs once with `stageToMinio` and dispatch any number of times against the shared prefix (useful when joshpy drives multiple simulations against the same data). Pass `--require-prestaged` to fail fast if the `.josh-staged.json` sentinel isn't present, or omit it to just warn on manual uploads.
 
+When many runs share large preprocessed `.jshd` / `.jshdz` files, stage the data once to its own prefix and pass it with `--data-prefix` (repeatable). The worker stages each data prefix and the run prefix into one work directory, so the run prefix only needs the `.josh` / `.jshc` files. A file present under more than one prefix fails the job rather than one copy silently winning, and the sentinel check covers each data prefix too.
+
+```
+$ java -jar joshsim.jar stageToMinio --input-dir=./data-v3/ --prefix=shared/data-v3/
+$ java -jar joshsim.jar batchRemote Main --target=nautilus \
+    --minio-prefix=batch-jobs/my-run/inputs/ --data-prefix=shared/data-v3/ \
+    --require-prestaged --replicates=50
+```
+
+Each replicate writes a marker to `<minio-prefix>/.josh-replicates/<jobId>/<replicate>.started.json` when it begins, then `<replicate>.complete.json` when it finishes (or `<replicate>.error.json`, with a `reason` such as `out_of_memory`, if it failed). The status is in the file name, so listing the folder shows which replicates are done, even after Kubernetes has cleaned up the Job. A `started` marker with neither of the others means the replicate is still running or died without reporting. See `llms-full.txt` for the marker format.
+
 Targets are defined as JSON profiles at `~/.josh/targets/<name>.json`. Two target types are supported:
 
 - **HTTP targets** — dispatch to any joshsim server (Cloud Run, self-hosted). The server runs all replicates in-process.

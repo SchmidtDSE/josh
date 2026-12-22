@@ -21,6 +21,13 @@ Then `meta.time` is an ISO date string. ISO time supports `LocalDate` and positi
 such as `P1D`, `P1M`, and `P1Y`; it does not support times of day, time zones, non-Gregorian
 calendars, implicit resampling, or CF calendar conversion.
 
+CSV exports from an ISO-clock simulation automatically get a `time` column holding the row's
+`meta.time` date, placed just before `step` (`...,time,step,replicate`). The same field is added to
+in-memory exports used by the web editor and remote workers, so `run` and `runRemote` output agree.
+Count-mode output is unchanged. If a model already exports `export.time`, its value is kept and no
+second column is added. With an explicit `exportFiles.<target>.columns` list, `time` is written
+only when listed, like `step` and `replicate`. NetCDF and GeoTIFF exports do not get the column.
+
 Preprocess external grids with an explicit declared axis and make exact reads:
 
 ```text

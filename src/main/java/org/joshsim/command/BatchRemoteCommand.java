@@ -9,7 +9,7 @@ package org.joshsim.command;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
-import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -24,9 +24,11 @@ import org.joshsim.pipeline.target.MinioPollingStrategy;
 import org.joshsim.pipeline.target.RemoteBatchTarget;
 import org.joshsim.pipeline.target.TargetProfile;
 import org.joshsim.pipeline.target.TargetProfileLoader;
+import org.joshsim.util.CustomTagOptions;
 import org.joshsim.util.MinioHandler;
 import org.joshsim.util.MinioHandler.StagedState;
 import org.joshsim.util.MinioHandler.StagedStatus;
+import org.joshsim.util.MinioStagingUtil;
 import org.joshsim.util.OutputOptions;
 import org.joshsim.util.ReplicateSelection;
 import picocli.CommandLine.Command;
@@ -47,6 +49,11 @@ import picocli.CommandLine.Parameters;
  *   reports {@code complete}. Intended for shared/multi-dispatch workflows where staging is
  *   a separate upstream step (via {@code stageToMinio}).</li>
  * </ol>
+ *
+ * <p>Either mode applies the same sentinel check to every {@code --data-prefix} as to
+ * {@code --minio-prefix}. Data prefixes let many runs share one copy of large preprocessed
+ * inputs: the worker stages each data prefix and the run prefix into a single work directory,
+ * so the run prefix need only hold the {@code .josh} and {@code .jshc} files.</p>
  *
  * <p>Supports both HTTP and Kubernetes target types; the target profile determines
  * how the dispatched job runs.</p>
@@ -80,8 +87,18 @@ public class BatchRemoteCommand implements Callable<Integer> {
   private String minioPrefix;
 
   @Option(
+      names = "--data-prefix",
+      description = "Shared MinIO prefix holding data the run reads (e.g. shared/data-v3/). "
+          + "Staged into the same work dir as --minio-prefix, at paths relative to this "
+          + "prefix. Can be specified multiple times. A file present under more than one "
+          + "staged prefix fails the job."
+  )
+  private String[] dataPrefixes = new String[0];
+
+  @Option(
       names = "--require-prestaged",
-      description = "Fail fast unless .josh-staged.json at --minio-prefix reports 'complete'.",
+      description = "Fail fast unless .josh-staged.json at --minio-prefix (and at each "
+          + "--data-prefix) reports 'complete'.",
       defaultValue = "false"
   )
   private boolean requirePrestaged = false;
@@ -110,12 +127,8 @@ public class BatchRemoteCommand implements Callable<Integer> {
   )
   private String replicateIndices;
 
-  @Option(
-      names = "--custom-tag",
-      description = "Custom template parameters (format: name=value). Can be specified "
-          + "multiple times. Resolvable as {name} in exportFiles paths."
-  )
-  private String[] customTags = new String[0];
+  @Mixin
+  private CustomTagOptions customTags = new CustomTagOptions();
 
   @Option(
       names = "--no-wait",
@@ -159,7 +172,14 @@ public class BatchRemoteCommand implements Callable<Integer> {
       }
       final List<Integer> parsedReplicateIndices =
           ReplicateSelection.parse(replicateIndices).orElse(List.of());
-      final Map<String, String> parsedCustomTags = parseCustomTags();
+      final Map<String, String> parsedCustomTags = customTags.parse();
+      final List<String> normalizedDataPrefixes;
+      try {
+        normalizedDataPrefixes = normalizeDataPrefixes();
+      } catch (IllegalArgumentException e) {
+        output.printError(e.getMessage());
+        return DISPATCH_ERROR_CODE;
+      }
 
       output.printInfo("Loading target profile: " + targetName);
       TargetProfileLoader loader = new TargetProfileLoader();
@@ -191,6 +211,14 @@ public class BatchRemoteCommand implements Callable<Integer> {
       if (preflightResult != null) {
         return preflightResult;
       }
+      // A shared data prefix published with stageToMinio carries its own sentinel, and one
+      // still being uploaded is exactly what the check exists to catch.
+      for (String dataPrefix : normalizedDataPrefixes) {
+        preflightResult = checkSentinel(minioHandler, dataPrefix);
+        if (preflightResult != null) {
+          return preflightResult;
+        }
+      }
 
       BatchJobStrategy strategy = new BatchJobStrategy(
           target, poller, output,
@@ -200,7 +228,7 @@ public class BatchRemoteCommand implements Callable<Integer> {
       if (noWait) {
         String jobId = strategy.executeNoWait(
             normalizedPrefix, simulation, replicates, parsedCustomTags, replicateStart,
-            parsedReplicateIndices
+            parsedReplicateIndices, normalizedDataPrefixes
         );
         ObjectNode node = MAPPER.createObjectNode();
         node.put("jobId", jobId);
@@ -212,7 +240,7 @@ public class BatchRemoteCommand implements Callable<Integer> {
 
       JobStatus finalStatus = strategy.execute(
           normalizedPrefix, simulation, replicates, parsedCustomTags, replicateStart,
-          parsedReplicateIndices
+          parsedReplicateIndices, normalizedDataPrefixes
       );
 
       if (finalStatus.getState() == JobStatus.State.COMPLETE) {
@@ -271,40 +299,38 @@ public class BatchRemoteCommand implements Callable<Integer> {
     return STAGING_ERROR_CODE;
   }
 
+  /**
+   * Normalizes {@code --data-prefix} values and checks they can be staged beside the run prefix.
+   *
+   * <p>Fails before dispatch, rather than in every pod, when a prefix could not be passed to
+   * the target intact or when prefixes overlap (see
+   * {@link MinioStagingUtil#requireDisjointPrefixes}).</p>
+   *
+   * @return The data prefixes with trailing slashes, in the order given.
+   * @throws IllegalArgumentException If a prefix is blank, contains a line break, or overlaps
+   *     another prefix or {@code --minio-prefix}.
+   */
+  private List<String> normalizeDataPrefixes() {
+    List<String> normalized = new ArrayList<>();
+    for (String dataPrefix : dataPrefixes) {
+      if (dataPrefix.isBlank() || dataPrefix.contains("\n") || dataPrefix.contains("\r")) {
+        throw new IllegalArgumentException(
+            "--data-prefix must be non-blank and must not contain a line break");
+      }
+      normalized.add(MinioHandler.normalizePrefix(dataPrefix));
+    }
+    List<String> allPrefixes = new ArrayList<>(normalized);
+    allPrefixes.add(minioPrefix);
+    MinioStagingUtil.requireDisjointPrefixes(allPrefixes);
+    return normalized;
+  }
+
   private static String describeState(StagedState state) {
     return state == null ? "unknown" : state.name().toLowerCase();
   }
 
   private static String describeMessage(StagedStatus status) {
     return status.message() != null ? ": " + status.message() : ".";
-  }
-
-  /**
-   * Parses {@code --custom-tag name=value} options into a map.
-   *
-   * <p>Mirrors {@code RunCommand.parseCustomParameters} so the same {@code .josh} script
-   * resolves the same template variables on either run path. Reserved names ({@code replicate},
-   * {@code step}, {@code variable}) are rejected.</p>
-   */
-  private Map<String, String> parseCustomTags() {
-    Map<String, String> parsed = new HashMap<>();
-    for (String customTag : customTags) {
-      int equalsIndex = customTag.indexOf('=');
-      if (equalsIndex <= 0 || equalsIndex == customTag.length() - 1) {
-        throw new IllegalArgumentException("Invalid custom-tag format: " + customTag
-            + ". Expected format: name=value");
-      }
-      String name = customTag.substring(0, equalsIndex).trim();
-      String value = customTag.substring(equalsIndex + 1);
-
-      if ("replicate".equals(name) || "step".equals(name) || "variable".equals(name)) {
-        throw new IllegalArgumentException("Custom parameter name '" + name
-            + "' conflicts with reserved template variable");
-      }
-
-      parsed.put(name, value);
-    }
-    return parsed;
   }
 
   private HttpBatchTarget buildHttpTarget(TargetProfile profile) {

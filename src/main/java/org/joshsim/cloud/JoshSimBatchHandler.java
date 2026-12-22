@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -38,6 +39,7 @@ import org.joshsim.engine.geometry.grid.GridGeometryFactory;
 import org.joshsim.engine.value.engine.ValueSupportFactory;
 import org.joshsim.lang.interpret.JoshProgram;
 import org.joshsim.lang.io.InputOutputLayer;
+import org.joshsim.lang.io.JvmExportFacadeFactory;
 import org.joshsim.lang.io.JvmInputOutputLayerBuilder;
 import org.joshsim.lang.io.JvmMappedInputGetter;
 import org.joshsim.lang.io.JvmWorkingDirInputGetter;
@@ -49,6 +51,8 @@ import org.joshsim.util.MinioHandler;
 import org.joshsim.util.MinioOptions;
 import org.joshsim.util.MinioStagingUtil;
 import org.joshsim.util.OutputOptions;
+import org.joshsim.util.ReplicateMarker;
+import org.joshsim.util.ReplicateMarkerWriter;
 import org.joshsim.util.ReplicateSelection;
 
 
@@ -70,7 +74,17 @@ import org.joshsim.util.ReplicateSelection;
  *       into {@code workDir} before running. Controls input staging only, not outputs.</li>
  *   <li>{@code minioPrefix} — required when {@code stageFromMinio=true}. The object prefix
  *       to download from (e.g., {@code batch-jobs/abc/inputs/}).</li>
+ *   <li>{@code dataPrefixes} — optional, only with {@code stageFromMinio=true}. Newline-delimited
+ *       shared data prefixes staged into {@code workDir} alongside {@code minioPrefix}, each at
+ *       paths relative to its own prefix. A file present under more than one prefix fails
+ *       staging.</li>
  * </ul>
+ *
+ * <p>Besides the job-level {@code batch-status/<jobId>/status.json}, each replicate gets a
+ * completion marker at
+ * {@code <markerPrefix>/.josh-replicates/<jobId>/<replicate>.<status>.json} (see
+ * {@link ReplicateMarkerWriter}), where the marker prefix is {@code minioPrefix} when given and
+ * {@code batch-status/<jobId>/} otherwise.</p>
  */
 public class JoshSimBatchHandler implements HttpHandler {
 
@@ -87,6 +101,8 @@ public class JoshSimBatchHandler implements HttpHandler {
         thread.setDaemon(true);
         return thread;
       });
+
+  private static final String STATUS_PREFIX = "batch-status/";
 
   private final CloudApiDataLayer apiDataLayer;
 
@@ -205,7 +221,9 @@ public class JoshSimBatchHandler implements HttpHandler {
 
     MinioHandler statusMinio = initStatusMinio(jobId);
     String simulation = formData.getFirst("simulation").getValue();
-    String statusPath = "batch-status/" + jobId + "/status.json";
+    String statusPath = STATUS_PREFIX + jobId + "/status.json";
+    Optional<ReplicateMarkerWriter> markers = createMarkerWriter(
+        statusMinio, resolveMarkerPrefix(formData, jobId), jobId);
     sendJsonAccepted(exchange, jobId, statusPath);
 
     String capturedApiKey = apiKey;
@@ -213,7 +231,7 @@ public class JoshSimBatchHandler implements HttpHandler {
     // deployed with --no-cpu-throttling. See BATCH_EXECUTOR above, #418, #421.
     CompletableFuture.runAsync(() -> {
       runBatchWithStatus(
-          statusMinio, jobId, simulation, workDir, replicateIndices,
+          statusMinio, markers, jobId, simulation, workDir, replicateIndices,
           customTags, statusPath, capturedApiKey
       );
     }, BATCH_EXECUTOR);
@@ -245,6 +263,12 @@ public class JoshSimBatchHandler implements HttpHandler {
         && "true".equalsIgnoreCase(formData.getFirst("stageFromMinio").getValue());
 
     if (!shouldStage) {
+      // Data prefixes only mean anything to staging; ignoring them would run against
+      // whatever happens to be in workDir instead.
+      if (formData.contains("dataPrefixes")) {
+        return Optional.of(
+            new StagingError(400, "dataPrefixes requires stageFromMinio=true"));
+      }
       return Optional.empty();
     }
 
@@ -253,7 +277,19 @@ public class JoshSimBatchHandler implements HttpHandler {
           new StagingError(400, "minioPrefix is required when stageFromMinio=true"));
     }
 
-    String minioPrefix = formData.getFirst("minioPrefix").getValue();
+    // Shared data prefixes first, then the run prefix. Order only affects logging: a path
+    // present under two prefixes fails staging rather than one copy replacing the other.
+    List<String> prefixes = new ArrayList<>();
+    if (formData.contains("dataPrefixes")) {
+      prefixes.addAll(parseDataPrefixes(formData.getFirst("dataPrefixes").getValue()));
+    }
+    prefixes.add(formData.getFirst("minioPrefix").getValue());
+    try {
+      MinioStagingUtil.requireDisjointPrefixes(prefixes);
+    } catch (IllegalArgumentException e) {
+      return Optional.of(new StagingError(400, e.getMessage()));
+    }
+
     try {
       if (!workDir.exists() && !workDir.mkdirs()) {
         return Optional.of(
@@ -261,7 +297,7 @@ public class JoshSimBatchHandler implements HttpHandler {
       }
       MinioOptions minioOptions = new MinioOptions();
       MinioHandler minio = new MinioHandler(minioOptions, new OutputOptions());
-      MinioStagingUtil.stageFromMinio(minio, minioPrefix, workDir, new OutputOptions());
+      MinioStagingUtil.stageFromMinio(minio, prefixes, workDir, new OutputOptions());
     } catch (Exception e) {
       return Optional.of(
           new StagingError(500, "Staging from MinIO failed: " + e.getMessage()));
@@ -282,6 +318,45 @@ public class JoshSimBatchHandler implements HttpHandler {
           + ": " + e.getMessage());
       return null;
     }
+  }
+
+  /**
+   * Chooses where per-replicate completion markers are written.
+   *
+   * <p>Uses {@code minioPrefix} when the request carries one, so markers sit beside the staged
+   * inputs exactly as they do for Kubernetes pods ({@code run-entrypoint.sh} passes
+   * {@code JOSH_MINIO_PREFIX}), and one lookup rule covers both target types. Without one there is
+   * no input prefix to share, so markers go under this job's {@code batch-status/<jobId>/}
+   * directory next to {@code status.json}, which a caller holding only the job id can already
+   * find. The marker path is job-scoped below either prefix.</p>
+   *
+   * <p>Package-visible for testing.</p>
+   *
+   * @param formData The parsed request.
+   * @param jobId The job identifier.
+   * @return The MinIO prefix under which {@code .josh-replicates/} is written.
+   */
+  static String resolveMarkerPrefix(FormData formData, String jobId) {
+    if (formData.contains("minioPrefix")) {
+      String minioPrefix = formData.getFirst("minioPrefix").getValue();
+      if (minioPrefix != null && !minioPrefix.isBlank()) {
+        return MinioHandler.normalizePrefix(minioPrefix);
+      }
+    }
+    return STATUS_PREFIX + jobId + "/";
+  }
+
+  /**
+   * Creates the completion marker writer, sharing the status-file MinIO handler. Returns empty
+   * when that handler is unavailable, in which case markers are skipped just as status files are.
+   */
+  private Optional<ReplicateMarkerWriter> createMarkerWriter(MinioHandler statusMinio,
+      String markerPrefix, String jobId) {
+    if (statusMinio == null) {
+      return Optional.empty();
+    }
+    return Optional.of(new ReplicateMarkerWriter(
+        () -> statusMinio, markerPrefix, jobId, new OutputOptions()));
   }
 
   /**
@@ -357,21 +432,48 @@ public class JoshSimBatchHandler implements HttpHandler {
     return parsed;
   }
 
-  private void runBatchWithStatus(MinioHandler statusMinio, String jobId,
+  /**
+   * Splits the {@code dataPrefixes} form value (newline-delimited, as written by
+   * {@code BatchArgUtil.encodeDataPrefixes}) into a list, dropping blank lines.
+   *
+   * <p>Lines are otherwise kept verbatim, as {@code run-entrypoint.sh} does with the same
+   * encoding, so both targets stage exactly the same keys.</p>
+   *
+   * @param raw The raw form value.
+   * @return The prefixes in the order given; empty if none.
+   */
+  static List<String> parseDataPrefixes(String raw) {
+    List<String> parsed = new ArrayList<>();
+    for (String line : raw.split("\n")) {
+      if (!line.isBlank()) {
+        parsed.add(line);
+      }
+    }
+    return parsed;
+  }
+
+  private void runBatchWithStatus(MinioHandler statusMinio,
+      Optional<ReplicateMarkerWriter> markers, String jobId,
       String simulation, File workDir, List<Integer> replicateIndices,
       Map<String, String> customTags, String statusPath, String apiKey) {
     writeStatus(statusMinio, statusPath, buildStatusJson(
         "running", jobId, "startedAt", Instant.now().toString()
     ));
+    markers.ifPresent(writer -> writer.plan(replicateIndices));
 
     try {
-      executeBatchJob(jobId, simulation, workDir, replicateIndices, customTags);
+      executeBatchJob(jobId, simulation, workDir, replicateIndices, customTags, markers);
 
       writeStatus(statusMinio, statusPath, buildStatusJson(
           "complete", jobId, "completedAt", Instant.now().toString()
       ));
     } catch (Exception e) {
       SecurityUtil.logSecureError(apiDataLayer, apiKey, "batch", e, null);
+
+      // Every replicate not yet marked complete failed with the job.
+      String markerMessage = e.getMessage() != null ? e.getMessage() : e.toString();
+      markers.ifPresent(writer -> writer.failUnfinished(
+          ReplicateMarker.Reason.FAILED, markerMessage));
 
       String safeMessage = e.getMessage() != null
           ? e.getMessage().replace("\"", "\\\"").replace("\n", " ")
@@ -399,7 +501,8 @@ public class JoshSimBatchHandler implements HttpHandler {
   }
 
   private void executeBatchJob(String jobId, String simulation, File workDir,
-      List<Integer> replicateIndices, Map<String, String> customTags) throws Exception {
+      List<Integer> replicateIndices, Map<String, String> customTags,
+      Optional<ReplicateMarkerWriter> markers) throws Exception {
     // Ensure JVM threading for parallel patch export
     CompatibilityLayerKeeper.set(new JvmCompatibilityLayer());
 
@@ -458,6 +561,8 @@ public class JoshSimBatchHandler implements HttpHandler {
           .withAppendMode(i > 0)
           .build();
 
+      markers.ifPresent(writer -> writer.begin(replicate));
+
       JoshSimFacadeUtil.runSimulation(
           valueFactory,
           geometryFactory,
@@ -468,6 +573,13 @@ public class JoshSimBatchHandler implements HttpHandler {
           false,
           Optional.empty()
       );
+
+      markers.ifPresent(writer -> {
+        if (replicateLayer.getExportFacadeFactory() instanceof JvmExportFacadeFactory factory) {
+          writer.addExports(replicate, factory.getExportTargets());
+        }
+        writer.complete(replicate);
+      });
     }
   }
 

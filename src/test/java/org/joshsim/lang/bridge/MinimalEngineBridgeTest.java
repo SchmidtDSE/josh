@@ -15,6 +15,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
@@ -283,6 +284,49 @@ public class MinimalEngineBridgeTest {
 
     assertEquals(10.0, result.getAsDouble(), 0.001);
     assertEquals(Units.of("mm"), result.getUnits());
+  }
+
+  @Test
+  void testGetIsoTimeAtEmptyForCountClock() {
+    assertTrue(bridge.getIsoTimeAt(0L).isEmpty(), "Count clock should have no ISO date");
+    assertTrue(bridge.getIsoTimeAt(5L).isEmpty(), "Count clock should have no ISO date");
+  }
+
+  @Test
+  void testGetIsoTimeAtMapsTimestepsForIsoClock() {
+    ValueSupportFactory valueFactory = new ValueSupportFactory();
+    when(mockSimulation.getAttributeValue("time.type"))
+        .thenReturn(Optional.of(valueFactory.build("ISO", Units.of("string"))));
+    when(mockSimulation.getAttributeValue("time.low"))
+        .thenReturn(Optional.of(valueFactory.build("2024-01-01", Units.of("string"))));
+    when(mockSimulation.getAttributeValue("time.high"))
+        .thenReturn(Optional.of(valueFactory.build("2024-04-01", Units.of("string"))));
+    when(mockSimulation.getAttributeValue("time.interval"))
+        .thenReturn(Optional.of(valueFactory.build("P1M", Units.of("string"))));
+
+    EngineBridge isoBridge = new MinimalEngineBridge(
+        valueFactory,
+        new GridGeometryFactory(),
+        mockSimulation,
+        mockConverter,
+        mockPrototypeStore,
+        mockExternalResourceGetter,
+        new NoOpConfigGetter(),
+        mockReplicate
+    );
+
+    assertEquals(0L, isoBridge.getStartTimestep());
+    assertEquals(Optional.of(LocalDate.parse("2024-01-01")), isoBridge.getIsoTimeAt(0L));
+    assertEquals(Optional.of(LocalDate.parse("2024-02-01")), isoBridge.getIsoTimeAt(1L));
+    assertEquals(Optional.of(LocalDate.parse("2024-04-01")), isoBridge.getIsoTimeAt(3L));
+
+    // Lookup by timestep agrees with meta.time's current-position lookup once the clock advances.
+    isoBridge.startStep();
+    isoBridge.endStep();
+    assertEquals(isoBridge.getCurrentIsoTime(),
+        isoBridge.getIsoTimeAt(isoBridge.getCurrentTimestep()));
+
+    assertThrows(IllegalArgumentException.class, () -> isoBridge.getIsoTimeAt(4L));
   }
 
   private void expectQuery(Query query, List<Patch> result) {

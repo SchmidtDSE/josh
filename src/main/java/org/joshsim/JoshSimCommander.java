@@ -22,6 +22,7 @@ import org.joshsim.command.InspectExportsCommand;
 import org.joshsim.command.InspectExternalsCommand;
 import org.joshsim.command.InspectImportsCommand;
 import org.joshsim.command.InspectJshdCommand;
+import org.joshsim.command.MarkReplicateFailedCommand;
 import org.joshsim.command.McpCommand;
 import org.joshsim.command.PollBatchCommand;
 import org.joshsim.command.PreprocessBatchCommand;
@@ -79,6 +80,7 @@ import picocli.CommandLine;
         StageFromMinioCommand.class,
         BatchRemoteCommand.class,
         PollBatchCommand.class,
+        MarkReplicateFailedCommand.class,
         PreprocessBatchCommand.class,
         McpCommand.class
     }

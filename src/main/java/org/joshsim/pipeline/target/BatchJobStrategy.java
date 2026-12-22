@@ -76,20 +76,17 @@ public class BatchJobStrategy {
    *     {@code replicateIndices} is non-empty.
    * @param replicateIndices Explicit, possibly non-contiguous replicate indices to run; empty
    *     selects the range and preserves prior behavior.
+   * @param dataPrefixes Shared MinIO prefixes staged into the same work directory as
+   *     {@code minioPrefix}; see {@link RemoteBatchTarget#dispatch}. Empty stages
+   *     {@code minioPrefix} alone and preserves prior behavior.
    * @return The final job status.
    * @throws Exception If dispatch or polling fails.
    */
   public JobStatus execute(String minioPrefix, String simulation, int replicates,
-      Map<String, String> customTags, int replicateStart, List<Integer> replicateIndices)
-      throws Exception {
-    String jobId = UUID.randomUUID().toString();
-    String prefix = MinioHandler.normalizePrefix(minioPrefix);
-
-    int effectiveReplicates = replicateIndices.isEmpty() ? replicates : replicateIndices.size();
-    output.printInfo("Dispatching to target (" + effectiveReplicates + " replicates) against "
-        + prefix + "...");
-    target.dispatch(jobId, prefix, simulation, replicates, customTags, replicateStart,
-        replicateIndices);
+      Map<String, String> customTags, int replicateStart, List<Integer> replicateIndices,
+      List<String> dataPrefixes) throws Exception {
+    String jobId = dispatch(minioPrefix, simulation, replicates, customTags, replicateStart,
+        replicateIndices, dataPrefixes);
     output.printInfo("Dispatched. Polling for completion...");
 
     return pollUntilTerminal(jobId);
@@ -104,21 +101,36 @@ public class BatchJobStrategy {
    * @param customTags Custom template parameters; same semantics as {@link #execute}.
    * @param replicateStart Starting replicate index; same semantics as {@link #execute}.
    * @param replicateIndices Explicit replicate indices; same semantics as {@link #execute}.
+   * @param dataPrefixes Shared data prefixes; same semantics as {@link #execute}.
    * @return The jobId for manual status tracking.
    * @throws Exception If dispatch fails.
    */
   public String executeNoWait(String minioPrefix, String simulation, int replicates,
-      Map<String, String> customTags, int replicateStart, List<Integer> replicateIndices)
-      throws Exception {
+      Map<String, String> customTags, int replicateStart, List<Integer> replicateIndices,
+      List<String> dataPrefixes) throws Exception {
+    String jobId = dispatch(minioPrefix, simulation, replicates, customTags, replicateStart,
+        replicateIndices, dataPrefixes);
+    output.printInfo("Dispatched. Status path: batch-status/" + jobId + "/status.json");
+
+    return jobId;
+  }
+
+  private String dispatch(String minioPrefix, String simulation, int replicates,
+      Map<String, String> customTags, int replicateStart, List<Integer> replicateIndices,
+      List<String> dataPrefixes) throws Exception {
     String jobId = UUID.randomUUID().toString();
     String prefix = MinioHandler.normalizePrefix(minioPrefix);
+    List<String> normalizedDataPrefixes = dataPrefixes.stream()
+        .map(MinioHandler::normalizePrefix)
+        .toList();
 
     int effectiveReplicates = replicateIndices.isEmpty() ? replicates : replicateIndices.size();
+    String dataSuffix = normalizedDataPrefixes.isEmpty() ? ""
+        : " with data from " + String.join(", ", normalizedDataPrefixes);
     output.printInfo("Dispatching to target (" + effectiveReplicates + " replicates) against "
-        + prefix + "...");
+        + prefix + dataSuffix + "...");
     target.dispatch(jobId, prefix, simulation, replicates, customTags, replicateStart,
-        replicateIndices);
-    output.printInfo("Dispatched. Status path: batch-status/" + jobId + "/status.json");
+        replicateIndices, normalizedDataPrefixes);
 
     return jobId;
   }

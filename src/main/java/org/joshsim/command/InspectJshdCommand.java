@@ -6,18 +6,26 @@
 
 package org.joshsim.command;
 
+import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.PrintWriter;
 import java.math.BigDecimal;
+import java.util.Locale;
+import java.util.Optional;
 import java.util.concurrent.Callable;
+import org.apache.commons.compress.compressors.xz.XZCompressorInputStream;
 import org.joshsim.engine.value.engine.ValueSupportFactory;
 import org.joshsim.engine.value.type.EngineValue;
 import org.joshsim.precompute.BinaryGridSerializationStrategy;
 import org.joshsim.precompute.DoublePrecomputedGrid;
 import org.joshsim.precompute.GridSerializationStrategy;
+import org.joshsim.precompute.JshdHeader;
+import org.joshsim.precompute.JshdUtil;
+import org.joshsim.precompute.TimeAxis;
 import org.joshsim.precompute.XzGridSerializationStrategy;
 import org.joshsim.util.OutputOptions;
 import picocli.CommandLine.Command;
@@ -33,10 +41,12 @@ import picocli.CommandLine.Parameters;
  * in JSHD binary files at specific grid coordinates and time points. This functionality is useful
  * for debugging preprocessed data files and validating that data has been correctly stored.
  *
- * <p>The command supports two modes:
+ * <p>The command supports three modes:
  * <ul>
  *   <li>Single-value mode: inspect a value at specific coordinates (default)</li>
  *   <li>CSV export mode: dump the entire grid across all timesteps to a CSV file (--to-csv)</li>
+ *   <li>Metadata mode: print the file's header as JSON without reading grid values
+ *   (--metadata)</li>
  * </ul>
  *
  * <p>In single-value mode, the command takes the following parameters:
@@ -52,30 +62,44 @@ import picocli.CommandLine.Parameters;
  * includes all grid cells across all timesteps with columns: x, y, timestep, value. Grid metadata
  * (bounds, dimensions, units) is printed to stdout.
  *
+ * <p>In metadata mode, only the jshd file path is required. If a variable name is given, it is
+ * validated as in the other modes. The format version, bounds, timestep range, dimensions, units,
+ * and declared time axis are printed to stdout as JSON. Only the header is read (and, for JSHDZ,
+ * decompressed) so this is fast even for very large files.
+ *
  * @see org.joshsim.precompute.XzGridSerializationStrategy
  * @see org.joshsim.precompute.DoublePrecomputedGrid
+ * @see org.joshsim.precompute.JshdUtil#readHeader(InputStream)
  */
 @Command(
     name = "inspectJshd",
-    description = "Inspect values in JSHD files at specific coordinates"
+    description = "Inspect values or metadata in JSHD files"
 )
 public class InspectJshdCommand implements Callable<Integer> {
+
+  // Exit codes 1 through 9 already describe file, argument, and read failures so conflicting modes
+  // get their own code.
+  private static final int USAGE_ERROR_CODE = 10;
 
   @Parameters(index = "0", description = "Path to JSHD file to inspect")
   private File jshdFile;
 
-  @Parameters(index = "1", description = "Name of the variable to inspect")
+  @Parameters(index = "1", description = "Name of the variable to inspect (optional with "
+      + "--metadata)", defaultValue = "")
   private String variable;
 
-  @Parameters(index = "2", description = "Time step to inspect (ignored with --to-csv)",
+  @Parameters(index = "2",
+      description = "Time step to inspect (ignored with --to-csv or --metadata)",
       defaultValue = "")
   private String timestep;
 
-  @Parameters(index = "3", description = "X coordinate in grid space (ignored with --to-csv)",
+  @Parameters(index = "3",
+      description = "X coordinate in grid space (ignored with --to-csv or --metadata)",
       defaultValue = "")
   private String xcoordinate;
 
-  @Parameters(index = "4", description = "Y coordinate in grid space (ignored with --to-csv)",
+  @Parameters(index = "4",
+      description = "Y coordinate in grid space (ignored with --to-csv or --metadata)",
       defaultValue = "")
   private String ycoordinate;
 
@@ -86,11 +110,24 @@ public class InspectJshdCommand implements Callable<Integer> {
   )
   private String csvOutputPath;
 
+  @Option(
+      names = "--metadata",
+      description = "Print header metadata (version, bounds, timesteps, units, time axis) as JSON "
+          + "without reading grid values"
+  )
+  private boolean metadata;
+
   @Mixin
   private OutputOptions output = new OutputOptions();
 
   @Override
   public Integer call() {
+    boolean toCsv = csvOutputPath != null && !csvOutputPath.isEmpty();
+    if (metadata && toCsv) {
+      output.printError("--metadata and --to-csv are mutually exclusive.");
+      return USAGE_ERROR_CODE;
+    }
+
     // Validate file exists
     if (!jshdFile.exists()) {
       output.printError("Could not find JSHD file: " + jshdFile.getAbsolutePath());
@@ -104,17 +141,157 @@ public class InspectJshdCommand implements Callable<Integer> {
       return 2;
     }
 
-    if (csvOutputPath != null && !csvOutputPath.isEmpty()) {
+    boolean hasVariable = variable != null && !variable.isEmpty();
+    if (metadata) {
+      return printMetadata(hasVariable);
+    }
+
+    if (!hasVariable) {
+      output.printError("Variable name is required when not using --metadata. "
+          + "Available variables: [" + JSHD_VARIABLE + "]");
+      return 6;
+    }
+
+    if (toCsv) {
       return exportToCsv();
     } else {
       return inspectSingleValue();
     }
   }
 
+  /**
+   * Print the header of the file as JSON without reading its grid values.
+   *
+   * @param hasVariable True if a variable name was given and should be validated.
+   * @return Exit code for the command.
+   */
+  private Integer printMetadata(boolean hasVariable) {
+    if (hasVariable && !variable.equals(JSHD_VARIABLE)) {
+      output.printError("Variable '" + variable + "' not found in JSHD/JSHDZ file. "
+          + "Available variables: [" + JSHD_VARIABLE + "]");
+      return 6;
+    }
+
+    JshdHeader header;
+    try {
+      header = loadHeader();
+    } catch (Exception e) {
+      output.printError("Error inspecting JSHD/JSHDZ file: " + e.getMessage());
+      return 8;
+    }
+
+    StringBuilder json = new StringBuilder();
+    json.append("{\n");
+    json.append("  \"version\": ").append(header.getVersion()).append(",\n");
+    json.append("  \"minX\": ").append(header.getMinX()).append(",\n");
+    json.append("  \"maxX\": ").append(header.getMaxX()).append(",\n");
+    json.append("  \"minY\": ").append(header.getMinY()).append(",\n");
+    json.append("  \"maxY\": ").append(header.getMaxY()).append(",\n");
+    json.append("  \"minTimestep\": ").append(header.getMinTimestep()).append(",\n");
+    json.append("  \"maxTimestep\": ").append(header.getMaxTimestep()).append(",\n");
+    json.append("  \"width\": ").append(header.getWidth()).append(",\n");
+    json.append("  \"height\": ").append(header.getHeight()).append(",\n");
+    json.append("  \"units\": \"").append(escapeJson(header.getUnits().toString())).append("\",\n");
+    json.append("  \"timeAxis\": ");
+    appendTimeAxisJson(json, header.getTimeAxis());
+    json.append("\n");
+    json.append("}");
+
+    output.printInfo(json.toString());
+    return 0;
+  }
+
+  /**
+   * Append a JSON description of a declared time axis.
+   *
+   * <p>Count coordinates are written as JSON numbers and ISO dates and periods as strings. The
+   * increment (count) or interval (ISO) is null for an instant which has a single coordinate.</p>
+   *
+   * @param json The builder to which the description should be appended.
+   * @param timeAxisMaybe The time axis or empty to append null.
+   */
+  private void appendTimeAxisJson(StringBuilder json, Optional<TimeAxis> timeAxisMaybe) {
+    if (timeAxisMaybe.isEmpty()) {
+      json.append("null");
+      return;
+    }
+
+    TimeAxis timeAxis = timeAxisMaybe.get();
+    json.append("{\n");
+
+    String type = timeAxis.getType().name().toLowerCase(Locale.ROOT);
+    json.append("    \"type\": \"").append(type).append("\",\n");
+
+    String kind = timeAxis.getKind().name().toLowerCase(Locale.ROOT);
+    json.append("    \"kind\": \"").append(kind).append("\",\n");
+
+    String coordinateName = escapeJson(timeAxis.getCoordinateName());
+    json.append("    \"coordinateName\": \"").append(coordinateName).append("\",\n");
+
+    boolean isCount = timeAxis.getType() == TimeAxis.Type.COUNT;
+    boolean isRange = timeAxis.getKind() == TimeAxis.Kind.RANGE;
+
+    String start = isCount
+        ? timeAxis.getCountStart().toPlainString()
+        : "\"" + timeAxis.getIsoStart().toString() + "\"";
+    json.append("    \"start\": ").append(start).append(",\n");
+
+    String increment = isCount && isRange
+        ? timeAxis.getCountIncrement().toPlainString()
+        : "null";
+    json.append("    \"increment\": ").append(increment).append(",\n");
+
+    String interval = !isCount && isRange
+        ? "\"" + timeAxis.getIsoInterval().toString() + "\""
+        : "null";
+    json.append("    \"interval\": ").append(interval).append(",\n");
+
+    String countUnit = isCount
+        ? "\"" + escapeJson(timeAxis.getCountUnit()) + "\""
+        : "null";
+    json.append("    \"countUnit\": ").append(countUnit).append(",\n");
+
+    json.append("    \"count\": ").append(timeAxis.getCount()).append("\n");
+    json.append("  }");
+  }
+
+  private boolean isCompressed() {
+    return jshdFile.getName().toLowerCase().endsWith(".jshdz");
+  }
+
+  /**
+   * Read only the header of the file, decompressing only as much as needed for JSHDZ.
+   *
+   * @return The header of the file.
+   * @throws IOException If the file could not be read.
+   */
+  private JshdHeader loadHeader() throws IOException {
+    try (InputStream fileStream = new BufferedInputStream(new FileInputStream(jshdFile))) {
+      if (!isCompressed()) {
+        return JshdUtil.readHeader(fileStream);
+      }
+
+      try (InputStream decompressed = new XZCompressorInputStream(fileStream)) {
+        return JshdUtil.readHeader(decompressed);
+      }
+    }
+  }
+
+  private String escapeJson(String value) {
+    if (value == null) {
+      return "";
+    }
+    return value
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t");
+  }
+
   private DoublePrecomputedGrid loadGrid() throws IOException {
     ValueSupportFactory valueFactory = new ValueSupportFactory();
-    boolean compressed = jshdFile.getName().toLowerCase().endsWith(".jshdz");
-    GridSerializationStrategy strategy = compressed
+    GridSerializationStrategy strategy = isCompressed()
         ? new XzGridSerializationStrategy(new BinaryGridSerializationStrategy(valueFactory))
         : new BinaryGridSerializationStrategy(valueFactory);
     try (FileInputStream fis = new FileInputStream(jshdFile)) {

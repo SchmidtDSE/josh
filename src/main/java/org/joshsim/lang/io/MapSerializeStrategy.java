@@ -27,6 +27,15 @@ public class MapSerializeStrategy implements MapExportSerializeStrategy {
   /** Default maximum number of decimal places for numeric values in CSV output. */
   public static final int DEFAULT_MAX_DECIMAL_PLACES = 10;
 
+  /** Prefix marking an attribute for export, stripped from its name to form the column name. */
+  public static final String EXPORT_PREFIX = "export.";
+
+  /** Column holding the grid-space x coordinate of an entity's geometry center. */
+  public static final String POSITION_X_COLUMN = "position.x";
+
+  /** Column holding the grid-space y coordinate of an entity's geometry center. */
+  public static final String POSITION_Y_COLUMN = "position.y";
+
   private final int maxDecimalPlaces;
 
   /**
@@ -61,8 +70,8 @@ public class MapSerializeStrategy implements MapExportSerializeStrategy {
     Map<String, String> result = new HashMap<>(estimatedSize);
 
     for (String name : entity.getAttributeNames()) {
-      if (name.startsWith("export.")) {
-        String key = name.replaceFirst("export\\.", "");
+      if (name.startsWith(EXPORT_PREFIX)) {
+        String key = name.substring(EXPORT_PREFIX.length());
         Optional<EngineValue> value = entity.getAttributeValue(name);
         String valueStr = value.isPresent() ? value.get().getAsString() : "";
         result.put(key, formatNumeric(valueStr));
@@ -71,8 +80,8 @@ public class MapSerializeStrategy implements MapExportSerializeStrategy {
 
     if (entity.getGeometry().isPresent()) {
       EngineGeometry geometry = entity.getGeometry().get();
-      result.put("position.x", formatDecimal(geometry.getCenterX()));
-      result.put("position.y", formatDecimal(geometry.getCenterY()));
+      result.put(POSITION_X_COLUMN, formatDecimal(geometry.getCenterX()));
+      result.put(POSITION_Y_COLUMN, formatDecimal(geometry.getCenterY()));
     }
 
     return result;
@@ -103,6 +112,10 @@ public class MapSerializeStrategy implements MapExportSerializeStrategy {
    * decimal places than the limit are returned as-is. Values with excess precision are truncated
    * (not rounded) to the configured maximum decimal places.</p>
    *
+   * <p>In scientific notation (e.g. {@code 3.3333333333333335E-5}, as {@code Double.toString}
+   * writes values below 1e-3 or from 1e7) only the mantissa's fraction is truncated and the
+   * exponent is kept. Strings whose fraction is not all digits are returned unchanged.</p>
+   *
    * @param valueStr The string to potentially format.
    * @return The original string if non-numeric or within precision, otherwise a truncated version.
    */
@@ -116,12 +129,38 @@ public class MapSerializeStrategy implements MapExportSerializeStrategy {
       return valueStr;
     }
 
-    int decimalDigits = valueStr.length() - dotIndex - 1;
+    int exponentIndex = indexOfExponent(valueStr, dotIndex);
+    int fractionEnd = exponentIndex < 0 ? valueStr.length() : exponentIndex;
+    int decimalDigits = fractionEnd - dotIndex - 1;
     if (decimalDigits <= maxDecimalPlaces) {
       return valueStr;
     }
 
-    return valueStr.substring(0, dotIndex + 1 + maxDecimalPlaces);
+    for (int i = dotIndex + 1; i < fractionEnd; i++) {
+      if (!Character.isDigit(valueStr.charAt(i))) {
+        return valueStr;
+      }
+    }
+
+    String truncated = valueStr.substring(0, dotIndex + 1 + maxDecimalPlaces);
+    return exponentIndex < 0 ? truncated : truncated + valueStr.substring(exponentIndex);
+  }
+
+  /**
+   * Find the start of a scientific notation exponent after the decimal point.
+   *
+   * @param valueStr The string to search.
+   * @param dotIndex The index of the decimal point in valueStr.
+   * @return The index of the 'E' or 'e', or -1 if there is none.
+   */
+  private static int indexOfExponent(String valueStr, int dotIndex) {
+    for (int i = dotIndex + 1; i < valueStr.length(); i++) {
+      char c = valueStr.charAt(i);
+      if (c == 'E' || c == 'e') {
+        return i;
+      }
+    }
+    return -1;
   }
 
 }

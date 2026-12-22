@@ -4,6 +4,8 @@
 # Expects env vars: JOSH_MINIO_PREFIX, JOSH_SIMULATION
 # Optional: JOSH_SCRIPT names the entry script when the staged layout is not
 # the usual "sim.josh (or the one root-level .josh) plus imported overlays".
+# Optional: JOSH_DATA_PREFIXES lists shared data prefixes (newline-delimited)
+# staged into the same work dir as JOSH_MINIO_PREFIX.
 # MinIO creds (MINIO_ENDPOINT, etc.) are picked up automatically
 # by HierarchyConfig from the environment.
 #
@@ -36,11 +38,29 @@ if [ -n "$MINIO_HOST" ]; then
   done
 fi
 
+# Build one --prefix per shared data prefix, then the run prefix. All of them
+# go to a single stageFromMinio call: it lists every prefix before downloading,
+# so a file that two prefixes both supply fails staging instead of one copy
+# silently replacing the other, and the JVM starts once rather than per prefix.
+# JOSH_DATA_PREFIXES is newline-delimited like JOSH_CUSTOM_TAGS below. The
+# flags are collected in "$@" (the jar path is already in $JAR) so a prefix
+# containing spaces survives as one argument.
+set --
+if [ -n "${JOSH_DATA_PREFIXES:-}" ]; then
+  while IFS= read -r line; do
+    if [ -n "$line" ]; then
+      set -- "$@" "--prefix=$line"
+    fi
+  done <<EOF
+$JOSH_DATA_PREFIXES
+EOF
+fi
+set -- "$@" "--prefix=$JOSH_MINIO_PREFIX"
+
 # Retry stageFromMinio for transient network hiccups post-cold-start.
 STAGE_OK=0
 for attempt in 1 2 3; do
-  if java -jar "$JAR" stageFromMinio \
-       --prefix="$JOSH_MINIO_PREFIX" \
+  if java -jar "$JAR" stageFromMinio "$@" \
        --output-dir="$WORK_DIR"; then
     STAGE_OK=1
     break
@@ -140,6 +160,74 @@ $JOSH_CUSTOM_TAGS
 EOF
 fi
 
+# Completion markers: the run writes
+# $JOSH_MINIO_PREFIX/.josh-replicates/$JOSH_JOB_ID/$REPLICATE_INDEX.<status>.json,
+# status "complete" or "error", so a dispatcher can list which replicates are
+# done after the Job API has forgotten the Job (ttlSecondsAfterFinished).
+# Markers are scoped by job id because one staged prefix can serve many
+# dispatches, so they are skipped if the dispatcher did not set JOSH_JOB_ID.
+MARKER_ARGS=""
+if [ -n "${JOSH_JOB_ID:-}" ]; then
+  MARKER_ARGS="--completion-marker-prefix=$JOSH_MINIO_PREFIX --job-id=$JOSH_JOB_ID"
+fi
+
+# Heap: without a setting Java takes 25% of the container's memory limit
+# (about 1 GB in a 4 GB pod). 75% leaves room for metaspace, thread stacks and
+# upload buffers, and makes running out of heap (exit 3, reported below) far
+# more likely than the kernel OOM-killing the whole container (nothing can
+# report that).
+JAVA_OPTS="-XX:+ExitOnOutOfMemoryError -XX:MaxRAMPercentage=75"
+
+# Java runs as a child of this shell, not via exec, so the shell can read its
+# exit code: -XX:+ExitOnOutOfMemoryError skips shutdown hooks, so the run cannot
+# record its own heap OOM. The shell is PID 1 and gets the SIGTERM sent on
+# eviction or spot preemption; it forwards it so Java's shutdown hook still
+# writes an "error" marker with reason "terminated".
+STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 # shellcheck disable=SC2086
-java -XX:+ExitOnOutOfMemoryError -jar "$JAR" run "$SCRIPT" "$JOSH_SIMULATION" \
-  --replicate-index="$REPLICATE_INDEX" $TAGS
+java $JAVA_OPTS -jar "$JAR" run "$SCRIPT" "$JOSH_SIMULATION" \
+  --replicate-index="$REPLICATE_INDEX" $MARKER_ARGS $TAGS &
+JAVA_PID=$!
+trap 'kill -TERM "$JAVA_PID" 2>/dev/null' TERM INT
+
+# wait returns early (status > 128) when a trapped signal arrives, so keep
+# waiting until Java has exited and been reaped; the last wait has its real
+# exit code.
+STATUS=0
+wait "$JAVA_PID" || STATUS=$?
+while kill -0 "$JAVA_PID" 2>/dev/null; do
+  STATUS=0
+  wait "$JAVA_PID" || STATUS=$?
+done
+trap - TERM INT
+
+# Record failures the JVM could not report itself:
+#   3   heap exhausted under -XX:+ExitOnOutOfMemoryError
+#   137 Java SIGKILLed while this shell survived. When the kernel OOM-kills
+#       the whole container (cgroup v2, the default from Kubernetes 1.28) the
+#       shell dies too and nothing is written; when it kills only the largest
+#       process (cgroup v1, or kubelet singleProcessOOMKill) this records it.
+REASON=""
+case "$STATUS" in
+  3)
+    REASON="out_of_memory"
+    MESSAGE="Java heap exhausted (exit code 3); raise the pod memory limit"
+    ;;
+  137)
+    REASON="killed"
+    MESSAGE="Java was SIGKILLed (exit code 137), most likely by the kernel OOM killer; raise the pod memory limit"
+    ;;
+esac
+if [ -n "$REASON" ] && [ -n "${JOSH_JOB_ID:-}" ]; then
+  echo "Replicate $REPLICATE_INDEX: $MESSAGE" >&2
+  # Bounded so a MinIO outage cannot hold the pod open past its failure.
+  if ! timeout 120 java -jar "$JAR" markReplicateFailed \
+       --prefix="$JOSH_MINIO_PREFIX" --job-id="$JOSH_JOB_ID" \
+       --replicate="$REPLICATE_INDEX" --reason="$REASON" \
+       --message="$MESSAGE" --started-at="$STARTED_AT"; then
+    echo "WARNING: could not write the error marker for replicate $REPLICATE_INDEX" >&2
+  fi
+fi
+
+# Exit with Java's code so Kubernetes (and pollBatch) see 3 or 137 as before.
+exit "$STATUS"

@@ -6,6 +6,7 @@
 
 package org.joshsim.cloud;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -21,6 +22,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -214,6 +216,54 @@ class JoshSimBatchHandlerTest {
   }
 
   @Test
+  void whenDataPrefixesSentWithoutStageFromMinio_shouldReturn400() {
+    setupValidApiKey();
+    setupRequiredFields("job-data-no-stage", "TestSim", tempDir.getAbsolutePath());
+    when(formData.contains("stageFromMinio")).thenReturn(false);
+    when(formData.contains("dataPrefixes")).thenReturn(true);
+
+    handler.processFormData(exchange, formData);
+
+    // Ignoring them would run against whatever is already in workDir.
+    verify(exchange).setStatusCode(400);
+    assertTrue(responseBody.toString().contains("dataPrefixes requires stageFromMinio=true"),
+        "body: " + responseBody.toString());
+  }
+
+  @Test
+  void whenDataPrefixNestedInMinioPrefix_shouldReturn400BeforeStaging() {
+    setupValidApiKey();
+    setupRequiredFields("job-data-nested", "TestSim", tempDir.getAbsolutePath());
+
+    FormData.FormValue stageFlag = mock(FormData.FormValue.class);
+    when(formData.contains("stageFromMinio")).thenReturn(true);
+    when(formData.getFirst("stageFromMinio")).thenReturn(stageFlag);
+    when(stageFlag.getValue()).thenReturn("true");
+
+    FormData.FormValue prefixVal = mock(FormData.FormValue.class);
+    when(formData.contains("minioPrefix")).thenReturn(true);
+    when(formData.getFirst("minioPrefix")).thenReturn(prefixVal);
+    when(prefixVal.getValue()).thenReturn("runs/abc/");
+
+    FormData.FormValue dataVal = mock(FormData.FormValue.class);
+    when(formData.contains("dataPrefixes")).thenReturn(true);
+    when(formData.getFirst("dataPrefixes")).thenReturn(dataVal);
+    when(dataVal.getValue()).thenReturn("shared/data-v3/\nruns/abc/data/");
+
+    handler.processFormData(exchange, formData);
+
+    // Rejected as a client error before any MinIO client is built (which would 500 here).
+    verify(exchange).setStatusCode(400);
+    assertTrue(responseBody.toString().contains("nested"), "body: " + responseBody.toString());
+  }
+
+  @Test
+  void parseDataPrefixes_splitsOnNewlinesAndDropsBlankLines() {
+    assertEquals(List.of("shared/data v3/", "shared/climate/"),
+        JoshSimBatchHandler.parseDataPrefixes("shared/data v3/\n\nshared/climate/\n"));
+  }
+
+  @Test
   void whenReplicateStartIsNegative_shouldReturn400() throws IOException {
     setupValidApiKey();
     File joshScript = new File(tempDir, "test.josh");
@@ -351,6 +401,36 @@ class JoshSimBatchHandlerTest {
   }
 
   // --- Helpers ---
+
+  @Test
+  void markerPrefixUsesMinioPrefixWhenPresent() {
+    FormData.FormValue prefixVal = mock(FormData.FormValue.class);
+    when(formData.contains("minioPrefix")).thenReturn(true);
+    when(formData.getFirst("minioPrefix")).thenReturn(prefixVal);
+    when(prefixVal.getValue()).thenReturn("batch-jobs/abc/inputs");
+
+    assertEquals("batch-jobs/abc/inputs/",
+        JoshSimBatchHandler.resolveMarkerPrefix(formData, "job-1"));
+  }
+
+  @Test
+  void markerPrefixFallsBackToBatchStatusWithoutMinioPrefix() {
+    when(formData.contains("minioPrefix")).thenReturn(false);
+
+    assertEquals("batch-status/job-1/",
+        JoshSimBatchHandler.resolveMarkerPrefix(formData, "job-1"));
+  }
+
+  @Test
+  void markerPrefixFallsBackToBatchStatusForBlankMinioPrefix() {
+    FormData.FormValue prefixVal = mock(FormData.FormValue.class);
+    when(formData.contains("minioPrefix")).thenReturn(true);
+    when(formData.getFirst("minioPrefix")).thenReturn(prefixVal);
+    when(prefixVal.getValue()).thenReturn("  ");
+
+    assertEquals("batch-status/job-1/",
+        JoshSimBatchHandler.resolveMarkerPrefix(formData, "job-1"));
+  }
 
   private void setupValidApiKey() {
     FormData.FormValue apiKeyValue = mock(FormData.FormValue.class);

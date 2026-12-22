@@ -18,6 +18,7 @@ import org.joshsim.compat.QueueServiceCallback;
 import org.joshsim.engine.entity.base.Entity;
 import org.joshsim.lang.io.ExportFacade;
 import org.joshsim.lang.io.ExportTask;
+import org.joshsim.lang.io.IsoTimeExportColumn;
 import org.joshsim.lang.io.OutputStreamStrategy;
 import org.joshsim.wire.NamedMap;
 
@@ -39,10 +40,7 @@ public class CsvExportFacade implements ExportFacade {
    */
   public CsvExportFacade(OutputStreamStrategy outputStrategy,
         MapExportSerializeStrategy serializeStrategy) {
-    this.outputStrategy = outputStrategy;
-    header = Optional.empty();
-    innerWriter = new InnerWriter(header, outputStrategy, serializeStrategy);
-    queueService = CompatibilityLayerKeeper.get().createQueueService(innerWriter);
+    this(outputStrategy, serializeStrategy, Optional.empty(), IsoTimeExportColumn.disabled());
   }
 
   /**
@@ -54,9 +52,24 @@ public class CsvExportFacade implements ExportFacade {
    */
   public CsvExportFacade(OutputStreamStrategy outputStrategy,
         MapExportSerializeStrategy serializeStrategy, Iterable<String> header) {
+    this(outputStrategy, serializeStrategy, Optional.of(header), IsoTimeExportColumn.disabled());
+  }
+
+  /**
+   * Constructs a CsvExportFacade with optional headers and an ISO date column.
+   *
+   * @param outputStrategy The strategy to provide an output stream for writing the exported data.
+   * @param serializeStrategy The strategy to use in serializing records before writing.
+   * @param header Iterable over the header columns to use for the CSV output or empty if the
+   *     header should be inferred from the first record.
+   * @param timeColumn The ISO date column to add before step, disabled for count-mode simulations.
+   */
+  public CsvExportFacade(OutputStreamStrategy outputStrategy,
+        MapExportSerializeStrategy serializeStrategy, Optional<Iterable<String>> header,
+        IsoTimeExportColumn timeColumn) {
     this.outputStrategy = outputStrategy;
-    this.header = Optional.of(header);
-    innerWriter = new InnerWriter(Optional.of(header), outputStrategy, serializeStrategy);
+    this.header = header;
+    innerWriter = new InnerWriter(header, outputStrategy, serializeStrategy, timeColumn);
     queueService = CompatibilityLayerKeeper.get().createQueueService(innerWriter);
   }
 
@@ -117,6 +130,7 @@ public class CsvExportFacade implements ExportFacade {
     private final OutputStream outputStream;
     private final MapExportSerializeStrategy serializeStrategy;
     private final StringMapWriteStrategy writeStrategy;
+    private final IsoTimeExportColumn timeColumn;
 
     /**
      * Create a writer which writes to the CSV file as data become avialable.
@@ -127,12 +141,15 @@ public class CsvExportFacade implements ExportFacade {
      *      the data will be written.
      * @param serializeStrategy the strategy used to serialize data records into a string
      *      representation  suitable for writing to the output stream.
+     * @param timeColumn the ISO date column to add before step, disabled for count-mode
+     *      simulations.
      * @throws RuntimeException if an exception occurs while attempting to open the OutputStream.
      */
     public InnerWriter(Optional<Iterable<String>> header, OutputStreamStrategy outputStrategy,
-          MapExportSerializeStrategy serializeStrategy) {
+          MapExportSerializeStrategy serializeStrategy, IsoTimeExportColumn timeColumn) {
       this.header = header;
       this.serializeStrategy = serializeStrategy;
+      this.timeColumn = timeColumn;
 
       try {
         outputStream = outputStrategy.open();
@@ -187,6 +204,9 @@ public class CsvExportFacade implements ExportFacade {
 
         // Add all original data first
         original.entrySet().forEach(entry -> serialized.put(entry.getKey(), entry.getValue()));
+
+        // Add ISO date column before step if the simulation uses the ISO clock
+        timeColumn.addTo(serialized, step);
 
         // Add step column (before replicate to match web editor behavior)
         serialized.put("step", Long.toString(step));

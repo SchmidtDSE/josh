@@ -92,7 +92,8 @@ public class KubernetesTarget implements RemoteBatchTarget {
       int replicates,
       Map<String, String> customTags,
       int replicateStart,
-      List<Integer> replicateIndices
+      List<Integer> replicateIndices,
+      List<String> dataPrefixes
   ) throws Exception {
     String secretName = SECRET_NAME_PREFIX + jobId;
 
@@ -137,7 +138,8 @@ public class KubernetesTarget implements RemoteBatchTarget {
                         .withEnv(buildEnvVars(
                             secretName, jobId,
                             minioPrefix, simulation,
-                            customTags, replicateStart, replicateIndices
+                            customTags, replicateStart, replicateIndices,
+                            dataPrefixes
                         ))
                         .withCommand(
                             ENTRYPOINT,
@@ -205,7 +207,8 @@ public class KubernetesTarget implements RemoteBatchTarget {
       String simulation,
       Map<String, String> customTags,
       int replicateStart,
-      List<Integer> replicateIndices
+      List<Integer> replicateIndices,
+      List<String> dataPrefixes
   ) {
     List<EnvVar> envVars = new ArrayList<>();
     envVars.add(secretEnvVar(
@@ -222,6 +225,12 @@ public class KubernetesTarget implements RemoteBatchTarget {
     ));
     envVars.add(plainEnvVar("JOSH_JOB_ID", jobId));
     envVars.add(plainEnvVar("JOSH_MINIO_PREFIX", minioPrefix));
+    if (!dataPrefixes.isEmpty()) {
+      // run-entrypoint.sh stages these alongside JOSH_MINIO_PREFIX, one --prefix per line.
+      envVars.add(plainEnvVar(
+          "JOSH_DATA_PREFIXES", BatchArgUtil.encodeDataPrefixes(dataPrefixes)
+      ));
+    }
     envVars.add(plainEnvVar("JOSH_SIMULATION", simulation));
     if (customTags != null && !customTags.isEmpty()) {
       envVars.add(plainEnvVar(
